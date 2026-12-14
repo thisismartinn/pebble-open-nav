@@ -267,3 +267,24 @@ and the watchapp v0.5.1 (`package.json` `"version": "0.5.1"`). A release bumps t
 and a watchapp release also `VERSION` in `index.js`. A build with the Google maps source (the
 `google-maps` branch, which needs a Google Cloud project with billing) takes the same version
 with `-a`, e.g. v0.7-a beside v0.7.
+
+## 6. Alpha-feature branch: `SpeedLimit` (optional)
+
+Branch `alpha-feature` adds one optional key, evaluated from G Navigation's
+speed-limit display (see `docs/ALPHA-FEATURE-FEASIBILITY.md`):
+
+- HTTP `/step` JSON: `speedLimit` (int, km/h), present only on step payloads
+  when a limit is known at the fix (`GuidanceUpdate.speedLimitKmh > 0`).
+  Sourced on the phone from Valhalla `/trace_attributes` (`edge.speed_limit`)
+  snapped along the route; absent while that lookup has not succeeded.
+- AppMessage: `SpeedLimit` (int32, km/h), forwarded by the JS only when
+  present and > 0, like `ToCorner`. It is the 19th key in `package.json`
+  (appended, so existing key ids keep their meaning), and the watch inbox
+  grew 13 → 14 tuples (230 → 234 bytes) for it.
+- Watch (v0.6.0 on this branch): absent means unknown and never alerts.
+  When the last `Speed` exceeds it, the instruction band turns red
+  (inverted on black-and-white) and the watch buzzes three short times once
+  per speeding event.
+- Compatibility: an older watchapp simply never forwards the JSON key; an
+  older nav app sends no key and the new watchapp reads unknown. No version
+  gate change (`watchappNeeded` stays 0.5) because nothing breaks either way.

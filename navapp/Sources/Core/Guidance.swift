@@ -8,6 +8,10 @@ public struct Route: Sendable {
     public let cumulative: [Double]
     /// The watch icon of each maneuver.
     public let icons: [WatchManeuver]
+    /// Speed limits along the route (alpha-feature); empty until filled, which
+    /// the watch reads as "unknown". Settable so the app can fill it after the
+    /// route arrives without replanning (`OpenMapServices.speedLimits`).
+    public var speedLimits: [SpeedLimitSegment] = []
 
     public var totalLength: Double { cumulative.last ?? 0 }
 
@@ -17,10 +21,11 @@ public struct Route: Sendable {
     /// - Parameter icons: the watch icon of each maneuver, when the route's source knows
     ///   them better; by default from the maneuver types and, for roundabouts, the shape.
     public init(shape: [Coordinate], maneuvers: [ValhallaManeuver], totalTime: Double,
-                icons: [WatchManeuver]? = nil) {
+                icons: [WatchManeuver]? = nil, speedLimits: [SpeedLimitSegment] = []) {
         self.shape = shape
         self.maneuvers = maneuvers
         self.totalTime = totalTime
+        self.speedLimits = speedLimits
         let cum = Self.cumulative(shape)
         self.cumulative = cum
         self.icons = icons ?? maneuvers.map { m in
@@ -129,6 +134,8 @@ public struct GuidanceUpdate: Sendable {
     /// Speed along the route towards the next maneuver in m/s: 0 when unknown, standing
     /// still, or not making progress along the route.
     public let speed: Double
+    /// Speed limit at `along`, km/h (alpha-feature); 0 = unknown.
+    public let speedLimitKmh: Int
     /// When the GPS fix these numbers come from was taken.
     public let fixTime: Date
     public let arrived: Bool
@@ -144,7 +151,8 @@ public struct GuidanceUpdate: Sendable {
                        distanceToManeuver: distanceToManeuver, cornerIndex: cornerIndex,
                        distanceToCorner: distanceToCorner, remainingDistance: remainingDistance,
                        remainingTime: remainingTime, distanceFromRoute: distanceFromRoute, along: along,
-                       speed: 0, fixTime: time, arrived: false, needsReroute: needsReroute, held: true)
+                       speed: 0, speedLimitKmh: speedLimitKmh, fixTime: time, arrived: false,
+                       needsReroute: needsReroute, held: true)
     }
 }
 
@@ -381,6 +389,7 @@ public final class Guidance {
             distanceFromRoute: best.d,
             along: along,
             speed: routeSpeed,
+            speedLimitKmh: route.speedLimits.speedLimit(atAlongM: along),
             fixTime: time,
             arrived: arrived,
             needsReroute: offRouteCount >= offRouteFixes,
@@ -470,6 +479,9 @@ public enum WatchStep {
         // The step after the corner being taken, shown from `Guidance.switchLead` before
         // that corner: the watch counts down to the corner next to its icon first.
         if u.maneuverIndex > u.cornerIndex { fields["toCorner"] = Int(u.distanceToCorner.rounded()) }
+        // Alpha-feature: only when known, so older watchapps never see the key
+        // (their JavaScript simply doesn't forward it). See PROTOCOL.md §6.
+        if u.speedLimitKmh > 0 { fields["speedLimit"] = u.speedLimitKmh }
         return ctx.fields.merging(fields) { $1 }
     }
 

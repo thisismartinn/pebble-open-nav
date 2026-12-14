@@ -204,10 +204,14 @@ final class NavigationController: NSObject, ObservableObject {
         let heading = OpenMapServices.heading(course: fix.course, courseAccuracy: fix.courseAccuracy, speed: fix.speed)
         do {
             let from = Coordinate(lat: fix.coordinate.latitude, lon: fix.coordinate.longitude)
-            let route = try await OpenMapServices.route(from: from, to: destination.coordinate, costing: costing,
+            var route = try await OpenMapServices.route(from: from, to: destination.coordinate, costing: costing,
                                                         language: vietnamese ? "vi-VN" : "en-US", heading: heading,
                                                         avoiding: avoiding)
             guard trip == tripID else { return }  // trip ended or replaced meanwhile
+            // Alpha-feature: speed limits along the route, best-effort. A failure
+            // (offline, server limit) just keeps the watch's limit display off.
+            route.speedLimits = (try? await OpenMapServices.speedLimits(for: route, costing: costing)) ?? []
+            guard trip == tripID else { return }
             // The same turns as before: keep the step ids, so the watch doesn't buzz for a route
             // that didn't change, and wait longer before the next try.
             let sameTurns = guidance != nil && self.route.map {

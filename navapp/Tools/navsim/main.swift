@@ -42,6 +42,7 @@ let vietnamese = !flag("--en")
 let language = vietnamese ? "vi-VN" : "en-US"
 let showIcons = flag("--icons")
 let showRequest = flag("--request-body")
+let alphaCheck = flag("--alpha")
 
 func coordinate(_ s: String?) -> Coordinate? {
     guard let parts = s?.split(separator: ","), parts.count == 2,
@@ -247,6 +248,90 @@ if showIcons {
         }
     }
     exit(0)
+}
+
+if alphaCheck {
+    // Alpha-feature self-check (branch alpha-feature): G Navigation's 64
+    // maneuver icon names, speed-limit segment parsing, and alert policy.
+    // No network: `navsim --alpha` exits 0 only if every check passes.
+    var failures = 0
+    func check(_ ok: Bool, _ label: String) {
+        print("\(ok ? "ok  " : "FAIL") \(label)")
+        if !ok { failures += 1 }
+    }
+    let gnavNames = """
+    depart destination destination_left destination_right destination_straight fork_left fork_right \
+    keep_left keep_right merge merge_left merge_right name_change off_ramp_keep_left off_ramp_keep_right \
+    off_ramp_normal_left off_ramp_normal_right off_ramp_sharp_left off_ramp_sharp_right \
+    off_ramp_slight_left off_ramp_slight_right off_ramp_u_turn_left off_ramp_u_turn_right \
+    on_ramp_keep_left on_ramp_keep_right on_ramp_normal_left on_ramp_normal_right on_ramp_sharp_left \
+    on_ramp_sharp_right on_ramp_slight_left on_ramp_slight_right on_ramp_u_turn_left on_ramp_u_turn_right \
+    roundabout_enter_and_exit_ccw roundabout_enter_and_exit_ccw_normal_left \
+    roundabout_enter_and_exit_ccw_normal_right roundabout_enter_and_exit_ccw_sharp_left \
+    roundabout_enter_and_exit_ccw_sharp_right roundabout_enter_and_exit_ccw_slight_left \
+    roundabout_enter_and_exit_ccw_slight_right roundabout_enter_and_exit_ccw_straight \
+    roundabout_enter_and_exit_ccw_u_turn roundabout_enter_and_exit_cw \
+    roundabout_enter_and_exit_cw_normal_left roundabout_enter_and_exit_cw_normal_right \
+    roundabout_enter_and_exit_cw_sharp_left roundabout_enter_and_exit_cw_sharp_right \
+    roundabout_enter_and_exit_cw_slight_left roundabout_enter_and_exit_cw_slight_right \
+    roundabout_enter_and_exit_cw_straight roundabout_enter_and_exit_cw_u_turn \
+    roundabout_enter_ccw roundabout_enter_cw roundabout_exit_ccw roundabout_exit_cw straight \
+    turn_normal_left turn_normal_right turn_sharp_left turn_sharp_right turn_slight_left \
+    turn_slight_right u_turn_left u_turn_right
+    """.split(separator: " ").map(String.init)
+    check(gnavNames.count == 64, "GNav icon list has 64 names (got \(gnavNames.count))")
+    let mapped = gnavNames.map { GNavManeuverMap.watchManeuver(gnavIconName: $0) }
+    check(mapped.allSatisfy { $0 != .none }, "every GNav name maps to a real watch icon")
+    func expect(_ name: String, _ want: WatchManeuver) {
+        let got = GNavManeuverMap.watchManeuver(gnavIconName: name)
+        check(got == want, "\(name) -> \(got) (want \(want))")
+    }
+    expect("depart", .straight)
+    expect("destination_right", .arrive)
+    expect("name_change", .straight)
+    expect("turn_sharp_left", .sharpLeft)
+    expect("turn_slight_right", .slightRight)
+    expect("turn_normal_left", .left)
+    expect("u_turn_right", .uturnRight)
+    expect("fork_left", .keepLeft)
+    expect("keep_right", .keepRight)
+    expect("merge_left", .mergeLeft)
+    expect("merge", .straight)
+    expect("on_ramp_u_turn_left", .uturnLeft)
+    expect("off_ramp_keep_right", .rampRight)
+    expect("on_ramp_slight_left", .rampLeft)
+    expect("roundabout_enter_and_exit_ccw_normal_left", .roundaboutLeft)
+    expect("roundabout_enter_and_exit_cw_straight", .roundaboutStraight)
+    expect("roundabout_enter_and_exit_ccw_u_turn", .roundaboutUturn)
+    expect("roundabout_enter_cw", .roundaboutRight)
+    expect("roundabout_enter_ccw", .roundaboutLeft)
+
+    let trace = Data(#"{"edges":[{"speed_limit":60,"length":0.5},{"length":0.25},{"speed_limit":30,"length":1.5}]}"#.utf8)
+    let segments = (try? SpeedLimitSegment.parse(traceAttributes: trace)) ?? []
+    check(segments == [SpeedLimitSegment(startM: 0, endM: 500, limitKmh: 60),
+                       SpeedLimitSegment(startM: 500, endM: 750, limitKmh: 0),
+                       SpeedLimitSegment(startM: 750, endM: 2250, limitKmh: 30)],
+          "trace_attributes edges -> cumulative segments \(segments)")
+    check(segments.speedLimit(atAlongM: 0) == 60, "limit at 0 m is 60")
+    check(segments.speedLimit(atAlongM: 600) == 0, "limit at 600 m is unknown (0)")
+    check(segments.speedLimit(atAlongM: 1000) == 30, "limit at 1000 m is 30")
+    check(segments.speedLimit(atAlongM: 99999) == 30, "limit past the end is the last segment's")
+
+    check(SpeedAlert.state(speedKmh: 50, limitKmh: 50) == .ok, "50 in a 50 is ok")
+    check(SpeedAlert.state(speedKmh: 51, limitKmh: 50) == .speeding, "51 in a 50 (margin 0) is speeding")
+    check(SpeedAlert.state(speedKmh: 53, limitKmh: 50, marginKmh: 5) == .overLimit, "53 in a 50 (margin 5) is overLimit")
+    check(SpeedAlert.state(speedKmh: 56, limitKmh: 50, marginKmh: 5) == .speeding, "56 in a 50 (margin 5) is speeding")
+    check(SpeedAlert.state(speedKmh: 90, limitKmh: 0) == .unknown, "no limit is unknown")
+
+    check(CameraAlert.alertDistanceM(speedKmh: 30) == 150, "camera Auto distance at 30 km/h clamps to 150 m")
+    check(abs(CameraAlert.alertDistanceM(speedKmh: 60) - 250) < 0.01, "camera Auto distance at 60 km/h is 250 m")
+    check(CameraAlert.alertDistanceM(speedKmh: 200) == 500, "camera Auto distance at 200 km/h clamps to 500 m")
+    check(CameraAlert.isDue(distanceM: 200, speedKmh: 60, speeding: false), "camera due at 200 m / 60 km/h")
+    check(!CameraAlert.isDue(distanceM: 400, speedKmh: 60, speeding: false), "camera not due at 400 m / 60 km/h")
+    check(!CameraAlert.isDue(distanceM: -1, speedKmh: 60, speeding: true), "passed camera is not due")
+
+    print(failures == 0 ? "alpha-check OK" : "alpha-check FAILED (\(failures))")
+    exit(failures == 0 ? 0 : 1)
 }
 
 if showRequest {

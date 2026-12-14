@@ -57,6 +57,7 @@ static int64_t s_poll_due_ms;
 static int32_t s_step_id;       // from the nav app; a change means a new step (0: not sent)
 static int s_maneuver = M_NONE;
 static int s_distance, s_remain_m, s_remain_s, s_speed_cms, s_age_ms;
+static int s_speed_limit;  // SpeedLimit km/h (alpha-feature); 0: unknown/not sent
 static int s_to_corner = -1;    // ToCorner: metres to the corner being taken (-1: not sent)
 static int64_t s_rx_ms;
 // The ToCorner phase: the step arrived ahead of the corner being taken, so the screen
@@ -72,7 +73,7 @@ static bool s_had_trip = false;  // seen a real step this session, so an "ended"
 static bool s_ended = false, s_arrived = false;
 
 // Buzzes, one at a time: PebbleOS drops a vibe asked for while another one plays.
-enum { BUZZ_NONE, BUZZ_STEP, BUZZ_ROUTE, BUZZ_APPROACH };
+enum { BUZZ_NONE, BUZZ_STEP, BUZZ_ROUTE, BUZZ_APPROACH, BUZZ_SPEEDING };
 static int s_buzz_waiting = BUZZ_NONE;  // the one waiting slot
 static int64_t s_buzz_asked_ms;         // when the waiting one was asked for
 static int64_t s_buzz_free_ms;          // the next buzz may start from here
@@ -189,6 +190,12 @@ static void prv_predict(int *dist, int *to_corner, int *remain_m, int64_t *remai
   if (remain_ms) *remain_ms = (int64_t)s_remain_s * 1000 > spent ? (int64_t)s_remain_s * 1000 - spent : 0;
 }
 
+// Speeding (alpha-feature): over the limit the phone sent, at the last known
+// speed. cm/s to km/h is x36/1000. No limit (0) is never speeding.
+static bool prv_speeding(void) {
+  return s_speed_limit > 0 && s_speed_cms * 36 / 1000 > s_speed_limit;
+}
+
 // Distance to the maneuver: number and unit ("800" "m", "1.2" "km"), on two lines except on round screens.
 static void prv_format_distance(View *v, int m) {
   if (m < 1000) {
@@ -233,10 +240,15 @@ static int prv_screen(void) {
 
 static void prv_buzz_play(int buzz) {
   static const uint32_t approach[] = { 150, 100, 150 };
+  static const uint32_t speeding[] = { 100, 100, 100, 100, 100 };  // three shorts (alpha-feature)
   int ms;
   switch (buzz) {
     case BUZZ_STEP: vibes_short_pulse(); ms = 250; break;
     case BUZZ_ROUTE: vibes_long_pulse(); ms = 500; break;
+    case BUZZ_SPEEDING:
+      vibes_enqueue_custom_pattern((VibePattern){ .durations = speeding, .num_segments = ARRAY_LENGTH(speeding) });
+      ms = 500;
+      break;
     default:
       vibes_enqueue_custom_pattern((VibePattern){ .durations = approach, .num_segments = ARRAY_LENGTH(approach) });
       ms = 400;
@@ -517,9 +529,19 @@ static void prv_draw(Layer *layer, GContext *ctx) {
   }
 
   // Band: the instruction centred both ways in the text box, at most band_text_w wide (the
-  // odd pixel of the side padding goes left, as in the Figma).
-  if (!gcolor_equal(th.band, th.bg)) {
-    graphics_context_set_fill_color(ctx, th.band);
+  // odd pixel of the side padding goes left, as in the Figma). While speeding
+  // (alpha-feature) the band turns red — inverted on black-and-white — so it
+  // reads at a glance, like G Navigation's red flash.
+  const bool speeding = v->screen == SCR_NAV && prv_speeding();
+#ifdef PBL_COLOR
+  const GColor band_fill = speeding ? GColorDarkCandyAppleRed : th.band;
+  const GColor band_text = speeding ? GColorWhite : th.band_text;
+#else
+  const GColor band_fill = speeding ? th.fg : th.band;
+  const GColor band_text = speeding ? th.bg : th.band_text;
+#endif
+  if (speeding || !gcolor_equal(th.band, th.bg)) {
+    graphics_context_set_fill_color(ctx, band_fill);
     graphics_fill_rect(ctx, GRect(0, L->band_y, w, h - L->band_y), 0, GCornerNone);
   }
   const GRect area = GRect((w - L->band_text_w + 1) / 2, L->band_y + L->band_pad_top, L->band_text_w,
@@ -541,7 +563,7 @@ static void prv_draw(Layer *layer, GContext *ctx) {
       y = area.origin.y + (area.size.h - text_h) / 2;
     }
   }
-  graphics_context_set_text_color(ctx, th.band_text);
+  graphics_context_set_text_color(ctx, band_text);
   // The box is a little taller than the lines: Pebble only draws a line whose glyphs fit.
   graphics_draw_text(ctx, v->band, font.font, GRect(area.origin.x, y + font.dy, area.size.w, text_h + 8),
                      GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, s_band_flow);
@@ -624,9 +646,13 @@ static void prv_take_step(DictionaryIterator *iter) {
   if ((t = dict_find(iter, MESSAGE_KEY_RemainM))) s_remain_m = t->value->int32;
   if ((t = dict_find(iter, MESSAGE_KEY_RemainS))) s_remain_s = t->value->int32;
   s_to_corner = (t = dict_find(iter, MESSAGE_KEY_ToCorner)) ? (t->value->int32 > 0 ? t->value->int32 : 0) : -1;
+  const bool was_speeding = prv_speeding();  // before this step's speed/limit land
   s_speed_cms = (t = dict_find(iter, MESSAGE_KEY_Speed)) && t->value->int32 > 0 ? t->value->int32 : 0;
   s_age_ms = (t = dict_find(iter, MESSAGE_KEY_Age)) && t->value->int32 > 0 ? t->value->int32 : 0;
+  // Alpha-feature: absent (older nav app/watchapp) reads as unknown, like ToCorner.
+  s_speed_limit = (t = dict_find(iter, MESSAGE_KEY_SpeedLimit)) && t->value->int32 > 0 ? t->value->int32 : 0;
   s_rx_ms = prv_now_ms();
+  if (had_step && !was_speeding && prv_speeding()) prv_buzz(BUZZ_SPEEDING);  // once per speeding event
   s_lost = false;  // a good step ends Disconnected
 
   s_had_trip = s_trip = true;
@@ -802,8 +828,9 @@ static void prv_init(void) {
   app_message_register_outbox_sent(prv_outbox_sent);
   app_message_register_outbox_failed(prv_outbox_failed);
   // Worst case: a step with a 90-byte Vietnamese instruction, Lang "vi" and every
-  // other key as int32 (230 bytes). State/Gps and Ended messages are smaller.
-  const uint32_t inbox = dict_calc_buffer_size(13, 4, 4, 4, 91, 4, 4, 4, 4, 3, 4, 4, 4, 4);
+  // other key as int32, SpeedLimit included (alpha-feature: 234 bytes).
+  // State/Gps and Ended messages are smaller.
+  const uint32_t inbox = dict_calc_buffer_size(14, 4, 4, 4, 91, 4, 4, 4, 4, 3, 4, 4, 4, 4, 4);
   app_message_open(inbox, dict_calc_buffer_size(1, 1));
   connection_service_subscribe((ConnectionHandlers){ .pebble_app_connection_handler = prv_app_connection });
   s_bt_down_ms = connection_service_peek_pebble_app_connection() ? 0 : prv_now_ms();
