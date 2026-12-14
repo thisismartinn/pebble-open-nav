@@ -164,11 +164,12 @@ the guardrails list stays out.
    coloured area is the sign, readable in peripheral vision. Speeding
    changes **no colours anywhere**: the buzz is the alarm (owner's call —
    a colour flash on top of it was two alarms for one event), and the
-   bottom caption gains a `54/50 km/h` (current/limit, unit included so
-   it parses instantly; full words would wrap in the 140 px band) line
-   above the instruction while sustained. The top bar is identical in
-   every state, and the moment the state clears the screen is
-   pixel-identical to today.
+   bottom caption **swaps entirely** for two plain lines —
+   `54 km/h` / `limit 50` (VI: `giới hạn 50`) — while sustained. The
+   turn still reads from the middle distance + icon, and the direction
+   caption returns the moment the rider is back under the limit. The
+   top bar is identical in every state, and the moment the state clears
+   the screen is pixel-identical to today.
 2. **Colour is never the only channel.** Camera has its top-zone change
    *and* a double-short buzz; speeding has its caption *and* a triple-
    short buzz — distinct from step (1×250 ms), route (500 ms) and

@@ -339,16 +339,17 @@ static void prv_update(void) {
     else if (v.screen == SCR_CONNECTING) v.status = TR("Connecting…", "Đang kết nối…");
     else v.status = TR("Disconnected", "Kết nối bị ngắt");
     // The phase hides the text: only the icon tells what comes after the corner.
-    // Speeding (alpha-feature) prepends current/limit to the caption — the
-    // buzz already fired; this just explains it. "54/50 km/h" is the compact
-    // form: full words ("54 km/h · limit 50") wrap badly in the 140 px band.
+    // Speeding (alpha-feature) swaps the whole caption for current/limit in
+    // plain words — the buzz already fired; this just explains it. The turn
+    // still reads from the middle distance + icon, and the direction text
+    // returns the moment the rider is back under the limit.
     if (v.screen == SCR_DISCONNECTED) {
       strncpy(v.band, TR("Connection lost", "Đã mất kết nối"), sizeof(v.band) - 1);
     } else if (s_phase) {
       v.band[0] = '\0';
     } else if (prv_speeding()) {
-      const int n = snprintf(v.band, sizeof(v.band), "%d/%d km/h", s_speed_cms * 36 / 1000, s_speed_limit);
-      if (s_instr[0] && n > 0 && n < (int)sizeof(v.band)) snprintf(v.band + n, sizeof(v.band) - n, "\n%s", s_instr);
+      snprintf(v.band, sizeof(v.band), s_vi ? "%d km/h\ngiới hạn %d" : "%d km/h\nlimit %d",
+               s_speed_cms * 36 / 1000, s_speed_limit);
     } else {
       strncpy(v.band, s_instr, sizeof(v.band) - 1);
     }

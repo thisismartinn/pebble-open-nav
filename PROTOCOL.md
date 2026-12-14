@@ -288,8 +288,9 @@ speed-limit display (see `docs/ALPHA-FEATURE-FEASIBILITY.md`):
 - Watch (v0.6.0 on this branch): absent means unknown and never alerts.
   No colours change for speeding: when the last `Speed` exceeds it, the
   watch buzzes three short times once per speeding event, and the bottom
-  caption gains a `current/limit km/h` line (e.g. `54/50 km/h`) above the
-  instruction while the state lasts. (Camera-ahead, by contrast, recolours
+  caption swaps entirely to `current km/h` / `limit N` (VI: `giới hạn N`)
+  while the state lasts — the direction text returns when back under.
+  (Camera-ahead, by contrast, recolours
   the top zone — amber/flash-inverted — see docs/UX-REVIEW.md; not yet
   implemented, it needs its dataset and an `AlertKind` key.)
 - Compatibility: an older watchapp simply never forwards the JSON key; an
