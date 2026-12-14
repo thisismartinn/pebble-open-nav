@@ -50,17 +50,22 @@ each state only swaps what is already on screen, only while it lasts.
   the watch buzzes three short times once and the bottom caption swaps to
   `▲ 54 km/h` / `Limit 50` (Vietnamese: `Giới hạn 50`) until you slow down — the turn still
   reads from the middle distance and icon, and the direction text returns when back under.
-- **Camera ahead (design + data spike, not yet on the watch):** the top zone turns amber
-  (flashing inverted on black-and-white watches) and the status bar swaps minutes for
-  `[camera] 300m`. Spike in `tools/camera-dataset/` — only 8 mapped cameras in greater
-  Hanoi today, so coverage is honestly sparse; personal pins and imports are the planned path.
+- **Camera ahead:** when a mapped camera is inside its alert window (about 15 s ahead),
+  the top zone turns amber (flashing inverted on entry, then steady inverted, on
+  black-and-white watches) and the status bar swaps minutes for `[camera] 294m`, with a
+  double-short buzz on entry. Data comes from `tools/camera-dataset/` — only 8 mapped
+  cameras in greater Hanoi today, so coverage is honestly sparse; personal pins and
+  imports are the planned path. Matching is phone-side; the watch only displays.
 
-The speeding screenshots below are real QEMU emulator captures (the mock server serving a
-54 km/h step in a 50 limit):
+The screenshots below are real QEMU emulator captures (the mock server serving a
+54 km/h step in a 50 limit, then a camera 300 m ahead):
 
 ![Speeding caption on Pebble Time 2 (emery)](docs/mockups/emu-speeding-emery.png)
 ![Speeding caption on Pebble 2 Duo (flint, black and white)](docs/mockups/emu-speeding-flint.png)
 ![Speeding caption on Pebble Round 2 (gabbro)](docs/mockups/emu-speeding-gabbro.png)
+![Camera ahead on Pebble Time 2 (emery): amber top zone, camera token in the status bar](docs/mockups/emu-camera-emery.png)
+![Camera ahead on Pebble 2 Duo (flint, black and white): inverted top zone, camera token](docs/mockups/emu-camera-flint.png)
+![Camera ahead on Pebble Round 2 (gabbro)](docs/mockups/emu-camera-gabbro.png)
 
 ## How it works
 
@@ -92,7 +97,7 @@ sideload with.
 4. Install the watchapp: open `navwatch/build/navwatch.pbw` with the Pebble app.
 5. Search for a place, tap **Go**, open **PebbleOpenNav** on the watch, and pocket the phone.
 
-Current versions on this branch: iPhone app **v0.6.1**, watchapp **v0.6.0** (alpha; `main`
+Current versions on this branch: iPhone app **v0.6.1**, watchapp **v0.7.0** (alpha; `main`
 is v0.5.1). Each app is released on its
 own; the footer asks for a watchapp update only when the iPhone app needs a newer one.
 

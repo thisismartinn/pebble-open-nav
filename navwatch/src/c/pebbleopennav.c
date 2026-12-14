@@ -59,6 +59,9 @@ static int32_t s_step_id;       // from the nav app; a change means a new step (
 static int s_maneuver = M_NONE;
 static int s_distance, s_remain_m, s_remain_s, s_speed_cms, s_age_ms;
 static int s_speed_limit;  // SpeedLimit km/h (alpha-feature); 0: unknown/not sent
+static int s_alert_kind, s_alert_dist;  // camera ahead (alpha-feature); 0: none
+static int64_t s_cam_since_ms;          // when the current camera alert arrived (B/W flash)
+static int s_last_moved;                // metres dead-reckoned since the fix (set by prv_predict)
 static int s_to_corner = -1;    // ToCorner: metres to the corner being taken (-1: not sent)
 static int64_t s_rx_ms;
 // The ToCorner phase: the step arrived ahead of the corner being taken, so the screen
@@ -74,7 +77,7 @@ static bool s_had_trip = false;  // seen a real step this session, so an "ended"
 static bool s_ended = false, s_arrived = false;
 
 // Buzzes, one at a time: PebbleOS drops a vibe asked for while another one plays.
-enum { BUZZ_NONE, BUZZ_STEP, BUZZ_ROUTE, BUZZ_APPROACH, BUZZ_SPEEDING };
+enum { BUZZ_NONE, BUZZ_STEP, BUZZ_ROUTE, BUZZ_APPROACH, BUZZ_SPEEDING, BUZZ_CAMERA };
 static int s_buzz_waiting = BUZZ_NONE;  // the one waiting slot
 static int64_t s_buzz_asked_ms;         // when the waiting one was asked for
 static int64_t s_buzz_free_ms;          // the next buzz may start from here
@@ -162,6 +165,8 @@ typedef struct {
   const char *status;                  // top bar instead of the distances
   char num[12], unit[4];               // distance to the next maneuver
   char remain[16], mins[16], eta[24];  // top bar
+  bool cam;                        // camera ahead (alpha-feature): top zone + status token
+  int cam_m;                       // dead-reckoned metres to it
   char band[96];
   char sub[48];                        // start and end screens
 } View;
@@ -184,6 +189,7 @@ static void prv_predict(int *dist, int *to_corner, int *remain_m, int64_t *remai
     ms = (int64_t)PREDICT_MAX_M * 100000 / s_speed_cms;
   }
   const int moved = (int)(ms * s_speed_cms / 100000);  // cm/s × ms → m
+  s_last_moved = moved;
   const int64_t spent = s_speed_cms > 0 ? ms : 0;  // standing still: the time estimate holds
   *dist = s_distance > moved ? s_distance - moved : 0;
   if (to_corner) *to_corner = s_to_corner > moved ? s_to_corner - moved : 0;
@@ -242,6 +248,7 @@ static int prv_screen(void) {
 static void prv_buzz_play(int buzz) {
   static const uint32_t approach[] = { 150, 100, 150 };
   static const uint32_t speeding[] = { 100, 100, 100, 100, 100 };  // three shorts (alpha-feature)
+  static const uint32_t camera[] = { 80, 80, 80 };  // two shorts (alpha-feature)
   int ms;
   switch (buzz) {
     case BUZZ_STEP: vibes_short_pulse(); ms = 250; break;
@@ -249,6 +256,10 @@ static void prv_buzz_play(int buzz) {
     case BUZZ_SPEEDING:
       vibes_enqueue_custom_pattern((VibePattern){ .durations = speeding, .num_segments = ARRAY_LENGTH(speeding) });
       ms = 500;
+      break;
+    case BUZZ_CAMERA:
+      vibes_enqueue_custom_pattern((VibePattern){ .durations = camera, .num_segments = ARRAY_LENGTH(camera) });
+      ms = 240;
       break;
     default:
       vibes_enqueue_custom_pattern((VibePattern){ .durations = approach, .num_segments = ARRAY_LENGTH(approach) });
@@ -323,6 +334,9 @@ static void prv_update(void) {
     int dist, to_corner, remain_m;
     int64_t remain_ms;
     prv_predict(&dist, &to_corner, &remain_m, &remain_ms);
+    // Camera ahead (alpha-feature): dead-reckon like the maneuver distance.
+    v.cam_m = s_alert_dist > s_last_moved ? s_alert_dist - s_last_moved : 0;
+    v.cam = v.screen == SCR_NAV && s_alert_kind > 0 && v.cam_m > 0;
     // The local switch to the step's full screen, silent: the step's buzz was the cue.
     if (s_phase && to_corner < SWITCH_M) {
       s_phase = false;
@@ -471,13 +485,40 @@ static int prv_band_h(const char *text, Font f, GRect area, int y, int screen_h)
       GTextAlignmentCenter, s_band_flow).h;
 }
 
+// Camera glyph for the status bar (alpha-feature), drawn procedurally so it
+// tints with the top-bar foreground and stays crisp at 1-bit: body, top bump,
+// lens punched out in the top-zone colour.
+static void prv_draw_camera_glyph(GContext *ctx, int x, int y, int gw, int gh, GColor fg, GColor bg) {
+  graphics_context_set_fill_color(ctx, fg);
+  graphics_fill_rect(ctx, GRect(x, y + gh / 4, gw, gh - gh / 4), 2, GCornerNone);
+  graphics_fill_rect(ctx, GRect(x + gw / 3, y, gw / 3 + 1, gh / 3), 1, GCornerNone);
+  graphics_context_set_fill_color(ctx, bg);
+  const int r = gh / 4 > 1 ? gh / 4 : 1;
+  graphics_fill_circle(ctx, GPoint(x + gw / 2, y + gh / 4 + (gh - gh / 4) / 2), (uint16_t)r);
+}
+
 static void prv_draw(Layer *layer, GContext *ctx) {
   const View *v = &s_view;
   const Layout *L = &s_layout;
   const Fonts *F = &s_fonts;
   const GRect b = layer_get_bounds(layer);
   const int w = b.size.w, h = b.size.h;
-  const Theme th = prv_theme(v->screen);
+  Theme th = prv_theme(v->screen);
+  // Camera ahead (alpha-feature): the top zone is the sign — amber on colour
+  // watches; on B/W it flashes inverted for 2 s on entry, then stays inverted.
+  if (v->cam) {
+#ifdef PBL_COLOR
+    th.bg = GColorYellow;
+    th.fg = GColorBlack;
+#else
+    const int64_t since = prv_now_ms() - s_cam_since_ms;
+    if (since >= 2000 || ((since / 500) % 2) == 0) {
+      const GColor t = th.bg;
+      th.bg = th.fg;
+      th.fg = t;
+    }
+#endif
+  }
   graphics_context_set_fill_color(ctx, th.bg);
   graphics_fill_rect(ctx, b, 0, GCornerNone);
   if (v->screen == SCR_START || v->screen == SCR_END) {
@@ -493,16 +534,32 @@ static void prv_draw(Layer *layer, GContext *ctx) {
     prv_text(ctx, v->status, F->status, GRect(4, y, w - 8, F->status.h + 2), GTextAlignmentCenter);
   } else {
     const int mins_w = prv_text_w(v->mins, F->top.font), eta_w = prv_text_w(v->eta, F->top.font);
-    int x = w - 4 - eta_w - 8 - mins_w, y = L->top1_y;
+    // Camera ahead (alpha-feature): the minutes token swaps for [glyph] + distance;
+    // remaining and ETA stay. Only for the alert window, then minutes returns.
+    char cam_text[16] = "";
+    const int glyph_w = L->big ? 17 : 13, glyph_h = L->big ? 13 : 10;
+    int tok_w = mins_w;
+    if (v->cam) {
+      if (v->cam_m < 1000) snprintf(cam_text, sizeof(cam_text), "%dm", v->cam_m);
+      else snprintf(cam_text, sizeof(cam_text), "%d.%dkm", v->cam_m / 1000, (v->cam_m % 1000) / 100);
+      tok_w = glyph_w + 3 + prv_text_w(cam_text, F->top.font);
+    }
+    int x = w - 4 - eta_w - 8 - tok_w, y = L->top1_y;
     if (L->top2_y) {
       prv_text(ctx, v->remain, F->remain, GRect(0, y, w, F->remain.h + 2), GTextAlignmentCenter);
-      x = (w - (mins_w + 8 + eta_w)) / 2;
+      x = (w - (tok_w + 8 + eta_w)) / 2;
       y = L->top2_y;
     } else {
       prv_text(ctx, v->remain, F->remain, GRect(4, y, w / 2, F->remain.h + 2), GTextAlignmentLeft);
     }
-    prv_text(ctx, v->mins, F->top, GRect(x, y, mins_w + 2, F->top.h + 2), GTextAlignmentLeft);
-    prv_text(ctx, v->eta, F->top, GRect(x + mins_w + 8, y, eta_w + 2, F->top.h + 2), GTextAlignmentLeft);
+    if (v->cam) {
+      prv_draw_camera_glyph(ctx, x, y + (F->top.h - glyph_h) / 2, glyph_w, glyph_h, th.fg, th.bg);
+      prv_text(ctx, cam_text, F->top, GRect(x + glyph_w + 3, y, tok_w - glyph_w - 3 + 2, F->top.h + 2),
+               GTextAlignmentLeft);
+    } else {
+      prv_text(ctx, v->mins, F->top, GRect(x, y, mins_w + 2, F->top.h + 2), GTextAlignmentLeft);
+    }
+    prv_text(ctx, v->eta, F->top, GRect(x + tok_w + 8, y, eta_w + 2, F->top.h + 2), GTextAlignmentLeft);
   }
 
   // Middle: the distance block (64x55, right-aligned), a 20 px gap and the icon box, centred
@@ -569,35 +626,46 @@ static void prv_draw(Layer *layer, GContext *ctx) {
     }
   }
   graphics_context_set_text_color(ctx, th.band_text);
-  // Speeding caption (alpha-feature): a filled warning triangle before its
-  // first line, drawn as a GPath shape — the system fonts have no guaranteed
-  // ▲ glyph, and a triangle reads as caution at 13 px where a dot is a bullet.
+  // Speeding caption (alpha-feature): drawn line by line as one left-aligned
+  // block (triangle + speed line, limit line under it), centred as a unit.
+  // Per-line centring would leave "Limit …" indented under the speed — the
+  // block reads as one caption. Triangle: GPath shape (no guaranteed ▲ glyph
+  // in the system fonts), centred on the digits' cap height (the line centre
+  // sits high — measured on emulator — so drop by h/6).
   if (v->screen == SCR_NAV && !s_phase && prv_speeding()) {
-    char first[24];
+    char first[24], second[64];
     int n = 0;
     while (v->band[n] && v->band[n] != '\n' && n < (int)sizeof(first) - 1) {
       first[n] = v->band[n];
       n++;
     }
     first[n] = '\0';
-    const int fw = prv_text_w(first, font.font);
-    // Centre on the digits' cap height, not the line box: the line centre sits
-    // high (measured on emulator: apex poked above the caps), so drop by h/6.
-    // Big triangle (18 px) on the big band font, small (14 px) otherwise; each
-    // centred (halfwidth + 4 px gap) left of the text.
+    const char *src = v->band[n] == '\n' ? v->band + n + 1 : "";
+    strncpy(second, src, sizeof(second) - 1);
+    second[sizeof(second) - 1] = '\0';
+    const int w1 = prv_text_w(first, font.font), w2 = prv_text_w(second, font.font);
     GPath *tri = font.h >= 24 ? s_warn_triangle_big : s_warn_triangle;
     const int tri_half = font.h >= 24 ? 9 : 7;
-    const GPoint centre = { (int16_t)(area.origin.x + (area.size.w - fw) / 2 - tri_half - 4),
-                            (int16_t)(y + font.dy + font.h / 2 + font.h / 6) };
+    const int tri_total = tri_half * 2 + 4;
+    int block_w = tri_total + w1;
+    if (w2 > block_w) block_w = w2;
+    const int block_x = area.origin.x + (area.size.w - block_w) / 2;
+    const int line_step = text_h / 2;
     if (tri) {
+      const GPoint centre = { (int16_t)(block_x + tri_half),
+                              (int16_t)(y + font.dy + font.h / 2 + font.h / 6) };
       graphics_context_set_fill_color(ctx, th.band_text);
       gpath_move_to(tri, centre);
       gpath_draw_filled(ctx, tri);
+      graphics_context_set_text_color(ctx, th.band_text);
     }
+    prv_text(ctx, first, font, GRect(block_x + tri_total, y, w1 + 2, line_step + 4), GTextAlignmentLeft);
+    prv_text(ctx, second, font, GRect(block_x, y + line_step, w2 + 2, line_step + 4), GTextAlignmentLeft);
+  } else {
+    // The box is a little taller than the lines: Pebble only draws a line whose glyphs fit.
+    graphics_draw_text(ctx, v->band, font.font, GRect(area.origin.x, y + font.dy, area.size.w, text_h + 8),
+                       GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, s_band_flow);
   }
-  // The box is a little taller than the lines: Pebble only draws a line whose glyphs fit.
-  graphics_draw_text(ctx, v->band, font.font, GRect(area.origin.x, y + font.dy, area.size.w, text_h + 8),
-                     GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, s_band_flow);
 }
 
 // --- Phone link ---
@@ -682,7 +750,15 @@ static void prv_take_step(DictionaryIterator *iter) {
   s_age_ms = (t = dict_find(iter, MESSAGE_KEY_Age)) && t->value->int32 > 0 ? t->value->int32 : 0;
   // Alpha-feature: absent (older nav app/watchapp) reads as unknown, like ToCorner.
   s_speed_limit = (t = dict_find(iter, MESSAGE_KEY_SpeedLimit)) && t->value->int32 > 0 ? t->value->int32 : 0;
+  // Camera ahead (alpha-feature): absent reads as no alert, like SpeedLimit.
+  const bool was_cam = s_alert_kind > 0 && s_alert_dist > 0;
+  s_alert_kind = (t = dict_find(iter, MESSAGE_KEY_AlertKind)) && t->value->int32 > 0 ? t->value->int32 : 0;
+  s_alert_dist = (t = dict_find(iter, MESSAGE_KEY_AlertDistM)) && t->value->int32 > 0 ? t->value->int32 : 0;
   s_rx_ms = prv_now_ms();
+  if (!was_cam && s_alert_kind > 0 && s_alert_dist > 0) {
+    s_cam_since_ms = s_rx_ms;  // B/W entry flash runs from here
+    if (had_step) prv_buzz(BUZZ_CAMERA);  // once on entering the alert window
+  }
   if (had_step && !was_speeding && prv_speeding()) prv_buzz(BUZZ_SPEEDING);  // once per speeding event
   s_lost = false;  // a good step ends Disconnected
 
@@ -870,9 +946,9 @@ static void prv_init(void) {
   app_message_register_outbox_sent(prv_outbox_sent);
   app_message_register_outbox_failed(prv_outbox_failed);
   // Worst case: a step with a 90-byte Vietnamese instruction, Lang "vi" and every
-  // other key as int32, SpeedLimit included (alpha-feature: 234 bytes).
+  // other key as int32, SpeedLimit + AlertKind/AlertDistM included (alpha: 242 bytes).
   // State/Gps and Ended messages are smaller.
-  const uint32_t inbox = dict_calc_buffer_size(14, 4, 4, 4, 91, 4, 4, 4, 4, 3, 4, 4, 4, 4, 4);
+  const uint32_t inbox = dict_calc_buffer_size(16, 4, 4, 4, 91, 4, 4, 4, 4, 3, 4, 4, 4, 4, 4, 4, 4);
   app_message_open(inbox, dict_calc_buffer_size(1, 1));
   connection_service_subscribe((ConnectionHandlers){ .pebble_app_connection_handler = prv_app_connection });
   s_bt_down_ms = connection_service_peek_pebble_app_connection() ? 0 : prv_now_ms();

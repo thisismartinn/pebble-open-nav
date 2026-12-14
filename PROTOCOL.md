@@ -290,11 +290,27 @@ speed-limit display (see `docs/ALPHA-FEATURE-FEASIBILITY.md`):
   watch buzzes three short times once per speeding event, and the bottom
   caption swaps entirely to `▲ current km/h` / `Limit N` (VI: `Giới hạn N`;
   the triangle is drawn as a `GPath` shape, not a glyph) while the state
-  lasts — the
-  direction text returns when back under.
-  (Camera-ahead, by contrast, recolours
-  the top zone — amber/flash-inverted — see docs/UX-REVIEW.md; not yet
-  implemented, it needs its dataset and an `AlertKind` key.)
+  lasts — the direction text returns when back under, drawn as one
+  left-aligned block so the two lines align.
 - Compatibility: an older watchapp simply never forwards the JSON key; an
   older nav app sends no key and the new watchapp reads unknown. No version
   gate change (`watchappNeeded` stays 0.5) because nothing breaks either way.
+
+## 7. Alpha-feature branch: camera ahead (optional)
+
+- HTTP `/step` JSON: `alertKind` (int; 1 = camera, any enforcement kind for
+  now) and `alertDistM` (int, metres along the route), present only while a
+  camera on the route is inside its alert window (`Guidance` matches
+  `Route.cameraPins` against the route — snap ≤50 m, direction ±45° when
+  known — and `CameraAlert.isDue` decides; see
+  `docs/ALPHA-FEATURE-FEASIBILITY.md` §10 for the dataset spike).
+- AppMessage: `AlertKind` + `AlertDistM` (int32 each, appended keys 20–21);
+  the watch inbox grew 14 → 16 tuples (234 → 242 bytes) for them.
+- Watch (v0.7.0 on this branch): while an alert is ahead, the **top zone**
+  is the sign — amber with black text on colour watches; on B/W it flashes
+  inverted for 2 s on entry, then stays inverted — and the **status bar**
+  swaps its minutes token for a procedurally drawn camera glyph + distance
+  (`[cam] 294m`, dead-reckoned like the maneuver distance; remaining and
+  ETA stay). A double-short buzz fires once on entering the window;
+  sustained speeding (above) owns the bottom caption and its buzz wins if
+  both trigger together. Absent keys = no alert, exactly like `SpeedLimit`.

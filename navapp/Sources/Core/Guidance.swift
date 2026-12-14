@@ -12,6 +12,9 @@ public struct Route: Sendable {
     /// the watch reads as "unknown". Settable so the app can fill it after the
     /// route arrives without replanning (`OpenMapServices.speedLimits`).
     public var speedLimits: [SpeedLimitSegment] = []
+    /// Enforcement cameras to alert on (alpha-feature); empty until a dataset
+    /// or personal pins are loaded. Matched per fix by `CameraPin.alerts(on:)`.
+    public var cameraPins: [CameraPin] = []
 
     public var totalLength: Double { cumulative.last ?? 0 }
 
@@ -21,11 +24,13 @@ public struct Route: Sendable {
     /// - Parameter icons: the watch icon of each maneuver, when the route's source knows
     ///   them better; by default from the maneuver types and, for roundabouts, the shape.
     public init(shape: [Coordinate], maneuvers: [ValhallaManeuver], totalTime: Double,
-                icons: [WatchManeuver]? = nil, speedLimits: [SpeedLimitSegment] = []) {
+                icons: [WatchManeuver]? = nil, speedLimits: [SpeedLimitSegment] = [],
+                cameraPins: [CameraPin] = []) {
         self.shape = shape
         self.maneuvers = maneuvers
         self.totalTime = totalTime
         self.speedLimits = speedLimits
+        self.cameraPins = cameraPins
         let cum = Self.cumulative(shape)
         self.cumulative = cum
         self.icons = icons ?? maneuvers.map { m in
@@ -138,6 +143,10 @@ public struct GuidanceUpdate: Sendable {
     /// 0 = no alert (unknown limit, or overspeed not yet sustained on a long
     /// segment — see `SustainedSpeedingTracker`).
     public let speedLimitKmh: Int
+    /// Camera ahead (alpha-feature): 0 = none, else 1 = camera (any kind);
+    /// `alertDistM` is metres to it along the route, dead-reckoned watch-side.
+    public let alertKind: Int
+    public let alertDistM: Int
     /// When the GPS fix these numbers come from was taken.
     public let fixTime: Date
     public let arrived: Bool
@@ -153,7 +162,8 @@ public struct GuidanceUpdate: Sendable {
                        distanceToManeuver: distanceToManeuver, cornerIndex: cornerIndex,
                        distanceToCorner: distanceToCorner, remainingDistance: remainingDistance,
                        remainingTime: remainingTime, distanceFromRoute: distanceFromRoute, along: along,
-                       speed: 0, speedLimitKmh: speedLimitKmh, fixTime: time, arrived: false,
+                       speed: 0, speedLimitKmh: speedLimitKmh, alertKind: alertKind, alertDistM: alertDistM,
+                       fixTime: time, arrived: false,
                        needsReroute: needsReroute, held: true)
     }
 }
@@ -391,6 +401,14 @@ public final class Guidance {
         speedingTracker.requiredSeconds = longSegment ? SpeedAlert.sustainedRequiredSeconds : 0
         let effectiveLimit = speedingTracker.update(speedKmh: routeSpeed * 3.6, limitKmh: rawLimit, at: time)
             ? rawLimit : 0
+        // Alpha-feature: nearest camera ahead inside its alert window (if any).
+        let speedingNow = SpeedAlert.state(speedKmh: routeSpeed * 3.6, limitKmh: rawLimit) == .speeding
+        let nextCam = route.cameraPins.alerts(on: route).first { cam in
+            cam.alongM > along && CameraAlert.isDue(distanceM: cam.alongM - along,
+                                                     speedKmh: routeSpeed * 3.6, speeding: speedingNow)
+        }
+        let alertKind = nextCam != nil ? 1 : 0
+        let alertDistM = nextCam.map { Int(($0.alongM - along).rounded()) } ?? 0
 
         let u = GuidanceUpdate(
             maneuver: maneuvers[shownIndex],
@@ -405,6 +423,8 @@ public final class Guidance {
             along: along,
             speed: routeSpeed,
             speedLimitKmh: effectiveLimit,
+            alertKind: alertKind,
+            alertDistM: alertDistM,
             fixTime: time,
             arrived: arrived,
             needsReroute: offRouteCount >= offRouteFixes,
@@ -497,6 +517,11 @@ public enum WatchStep {
         // Alpha-feature: only when known, so older watchapps never see the key
         // (their JavaScript simply doesn't forward it). See PROTOCOL.md §6.
         if u.speedLimitKmh > 0 { fields["speedLimit"] = u.speedLimitKmh }
+        // Alpha-feature camera ahead: only while inside the alert window.
+        if u.alertKind > 0 && u.alertDistM > 0 {
+            fields["alertKind"] = u.alertKind
+            fields["alertDistM"] = u.alertDistM
+        }
         return ctx.fields.merging(fields) { $1 }
     }
 
@@ -511,8 +536,9 @@ public enum WatchStep {
     /// corner being taken counts too: once the step after it is shown, that maneuver may be
     /// far away, but a missed turn must reach the watch fast.
     static func poll(_ u: GuidanceUpdate) -> Int {
-        // While the speeding caption is up (alpha-feature), keep its speed fresh.
-        if u.speedLimitKmh > 0 { return 1000 }
+        // While the speeding caption or a camera alert is up (alpha-feature),
+        // keep their numbers fresh.
+        if u.speedLimitKmh > 0 || u.alertKind > 0 { return 1000 }
         let near = min(u.distanceToManeuver, u.distanceToCorner)
         if u.distanceFromRoute > countdownCorridor || near < 60 { return 1000 }
         if countdownSpeed(u) == 0, near < 300 { return 3000 }

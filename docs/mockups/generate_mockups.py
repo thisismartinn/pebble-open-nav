@@ -183,6 +183,14 @@ def screen(platform, state):
              else ["Turn left onto", "Kim Ma"])
     total_h = len(lines) * (band_font + 4)
     y = band_y + ((H - band_y) - total_h) // 2
+    # Speeding caption is one left-aligned block (triangle + speed, limit under
+    # it), centred as a unit — matching the watch's per-line draw.
+    block_x = None
+    if state == "speeding":
+        r_ = max(2, band_font * 2 // 5)
+        widths = [text_w(d, ln, ImageFont.truetype(bf.path, int(bf.size * s))) / s for ln in lines]
+        block_w = max(3 * r_ + widths[0], widths[1])
+        block_x = (W - block_w) / 2
     for i, ln in enumerate(lines):
         w = text_w(d, ln, ImageFont.truetype(bf.path, int(bf.size * s))) / s
         if state == "speeding" and i == 0:
@@ -190,12 +198,12 @@ def screen(platform, state):
             # (no ▲ glyph reliance; matches the watch's GPath implementation,
             # cap-centred: dropped by band_font/6 from the line centre)
             r = max(2, band_font * 2 // 5)
-            total_w = w + 3 * r
-            x0 = (W - total_w) / 2
-            cx, cy = x0 + r, y + band_font / 2 + band_font // 6
+            cx, cy = block_x + r, y + band_font / 2 + band_font // 6
             pts = [(cx * s, (cy - r) * s), ((cx - r * 1.2) * s, (cy + r) * s), ((cx + r * 1.2) * s, (cy + r) * s)]
             d.polygon(pts, fill=band_fg)
-            txt(x0 + 3 * r, y, ln, bf, band_fg)
+            txt(block_x + 3 * r, y, ln, bf, band_fg)
+        elif state == "speeding" and i == 1:
+            txt(block_x, y, ln, bf, band_fg)
         else:
             txt((W - w) / 2, y, ln, bf, band_fg)
         y += band_font + 4

@@ -1,7 +1,7 @@
 // Runs inside the Pebble phone app. Each Tick from the watch fetches the
 // current step from the navigation app's local server on this phone (PROTOCOL.md).
 var STEP_URL = 'http://127.0.0.1:8765/step';
-var VERSION = '0.6.0';  // package.json "version", less a .0 patch number; the nav app shows it
+var VERSION = '0.7.0';  // package.json "version", less a .0 patch number; the nav app shows it
 var REQUEST_TIMEOUT_MS = 2500;
 var GPS_PROBE_MS = 15000;  // start-screen GPS line: at most this often
 var INSTRUCTION_MAX_BYTES = 90;  // the watch's inbox is sized for this
@@ -175,6 +175,13 @@ function handleStep(s, receivedAt) {
     // Alpha-feature: speed limit in km/h, only when the nav app knows one.
     var speedLimit = s.speedLimit == null ? NaN : Number(s.speedLimit);
     if (isFinite(speedLimit) && speedLimit > 0) step.SpeedLimit = Math.round(speedLimit);
+    // Alpha-feature: camera ahead — kind (1 = camera) and metres to it.
+    var alertKind = s.alertKind == null ? NaN : Number(s.alertKind);
+    var alertDist = s.alertDistM == null ? NaN : Number(s.alertDistM);
+    if (isFinite(alertKind) && alertKind > 0 && isFinite(alertDist) && alertDist > 0) {
+      step.AlertKind = Math.round(alertKind);
+      step.AlertDistM = Math.round(alertDist);
+    }
     send(step, poll);
   }
 }

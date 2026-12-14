@@ -1,7 +1,7 @@
 {
   "name": "pebbleopennav",
   "author": "Martin",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "keywords": [
     "pebble-app"
   ],
@@ -43,7 +43,9 @@
       "ThemeAuto",
       "Poll",
       "ToCorner",
-      "SpeedLimit"
+      "SpeedLimit",
+      "AlertKind",
+      "AlertDistM"
     ],
     "resources": {
       "media": [

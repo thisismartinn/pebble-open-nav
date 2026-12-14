@@ -27,6 +27,10 @@ Any request also takes these query switches:
   limit=<km/h>       speed limit served with every step (0: none; alpha-feature:
                      with speed above it, the watch buzzes and swaps its caption
                      to current/limit, as PROTOCOL.md §6)
+  alert=<m>          camera-ahead distance in metres (0: none; alpha-feature:
+                     top zone turns amber/flashes, status bar swaps minutes for
+                     [camera] distance, as PROTOCOL.md §7)
+  alertKind=<n>      alert kind (1 = camera; default 1 when alert= is given)
   maneuver=<code>    show this maneuver code on every step (0: the trip's own again);
   text=<text>        with maneuver=: and this instruction
 
@@ -117,6 +121,7 @@ state = {
     "shown": {},  # generation -> the shown index, which never goes back
     "force": None,  # (maneuver, text) from maneuver=&text=
     "limit": 0,  # km/h speed limit to serve (0: none); alpha-feature
+    "alert_kind": 0, "alert_dist": 0,  # camera ahead (alpha-feature); 0: none
 }
 
 
@@ -198,6 +203,10 @@ def route_step(piece, generation, along, fix_time, off_route):
         body["speedLimit"] = state["limit"]
         if speed * 3.6 > state["limit"]:
             body["poll"] = 1000  # speeding: keep the caption's speed fresh, as the app does
+    if state["alert_kind"] > 0 and state["alert_dist"] > 0:
+        body["alertKind"] = state["alert_kind"]
+        body["alertDistM"] = state["alert_dist"]
+        body["poll"] = 1000  # alert active: keep its distance fresh, as the app does
     return body
 
 
@@ -253,6 +262,14 @@ class Handler(BaseHTTPRequestHandler):
             state["speed"] = max(0.0, float(query["speed"]))
         if "limit" in query:
             state["limit"] = max(0, int(float(query["limit"] or 0)))
+        if "alert" in query:
+            state["alert_dist"] = max(0, int(float(query["alert"] or 0)))
+            if state["alert_dist"] > 0 and not state["alert_kind"]:
+                state["alert_kind"] = 1
+            if state["alert_dist"] == 0:
+                state["alert_kind"] = 0
+        if "alertKind" in query:
+            state["alert_kind"] = max(0, int(float(query["alertKind"] or 0)))
         if "maneuver" in query:
             code = int(query["maneuver"] or 0)
             state["force"] = (code, query.get("text")) if code else None
