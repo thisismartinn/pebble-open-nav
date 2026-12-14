@@ -24,6 +24,9 @@ Any request also takes these query switches:
   at=<metres>        with /start: begin this far along the trip (no routing delay)
   routing=<s>        with /start: route for this long first (default ROUTING_S)
   speed=<m/s>        riding speed from now on (0: stand still, e.g. for screenshots)
+  limit=<km/h>       speed limit served with every step (0: none; alpha-feature:
+                     with speed above it, the watch buzzes and swaps its caption
+                     to current/limit, as PROTOCOL.md §6)
   maneuver=<code>    show this maneuver code on every step (0: the trip's own again);
   text=<text>        with maneuver=: and this instruction
 
@@ -113,6 +116,7 @@ state = {
     "corner_since": {},  # (generation, corner index) -> when it became the corner being taken
     "shown": {},  # generation -> the shown index, which never goes back
     "force": None,  # (maneuver, text) from maneuver=&text=
+    "limit": 0,  # km/h speed limit to serve (0: none); alpha-feature
 }
 
 
@@ -190,6 +194,10 @@ def route_step(piece, generation, along, fix_time, off_route):
     }
     if shown > corner_index:
         body["toCorner"] = int(to_corner)
+    if state["limit"] > 0:
+        body["speedLimit"] = state["limit"]
+        if speed * 3.6 > state["limit"]:
+            body["poll"] = 1000  # speeding: keep the caption's speed fresh, as the app does
     return body
 
 
@@ -243,6 +251,8 @@ class Handler(BaseHTTPRequestHandler):
             if now > state["start"]:
                 state.update(offset=travelled_at(now), start=now)
             state["speed"] = max(0.0, float(query["speed"]))
+        if "limit" in query:
+            state["limit"] = max(0, int(float(query["limit"] or 0)))
         if "maneuver" in query:
             code = int(query["maneuver"] or 0)
             state["force"] = (code, query.get("text")) if code else None
