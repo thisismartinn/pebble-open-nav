@@ -165,7 +165,9 @@ the guardrails list stays out.
    changes **no colours anywhere**: the buzz is the alarm (owner's call —
    a colour flash on top of it was two alarms for one event), and the
    bottom caption **swaps entirely** for two plain lines —
-   `54 km/h` / `limit 50` (VI: `giới hạn 50`) — while sustained. The
+   `● 54 km/h` / `Limit 50` (VI: `Giới hạn 50`; the dot is drawn as a
+   shape, as system fonts have no guaranteed `●` glyph) — while
+   sustained. The
    turn still reads from the middle distance + icon, and the direction
    caption returns the moment the rider is back under the limit. The
    top bar is identical in every state, and the moment the state clears

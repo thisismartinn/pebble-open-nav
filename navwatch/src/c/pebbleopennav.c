@@ -348,7 +348,7 @@ static void prv_update(void) {
     } else if (s_phase) {
       v.band[0] = '\0';
     } else if (prv_speeding()) {
-      snprintf(v.band, sizeof(v.band), s_vi ? "%d km/h\ngiới hạn %d" : "%d km/h\nlimit %d",
+      snprintf(v.band, sizeof(v.band), s_vi ? "%d km/h\nGiới hạn %d" : "%d km/h\nLimit %d",
                s_speed_cms * 36 / 1000, s_speed_limit);
     } else {
       strncpy(v.band, s_instr, sizeof(v.band) - 1);
@@ -568,6 +568,25 @@ static void prv_draw(Layer *layer, GContext *ctx) {
     }
   }
   graphics_context_set_text_color(ctx, th.band_text);
+  // Speeding caption (alpha-feature): a filled dot before its first line,
+  // drawn as a shape — the system fonts have no guaranteed ● glyph.
+  if (v->screen == SCR_NAV && !s_phase && prv_speeding()) {
+    char first[24];
+    int n = 0;
+    while (v->band[n] && v->band[n] != '\n' && n < (int)sizeof(first) - 1) {
+      first[n] = v->band[n];
+      n++;
+    }
+    first[n] = '\0';
+    const int fw = prv_text_w(first, font.font);
+    int r = font.h * 3 / 10;
+    if (r < 2) r = 2;
+    const GPoint centre = { (int16_t)(area.origin.x + (area.size.w - fw) / 2 - 2 * r),
+                            (int16_t)(y + font.dy + font.h / 2) };
+    graphics_context_set_fill_color(ctx, th.band_text);
+    graphics_fill_circle(ctx, centre, (uint16_t)r);
+    graphics_context_set_fill_color(ctx, th.band);
+  }
   // The box is a little taller than the lines: Pebble only draws a line whose glyphs fit.
   graphics_draw_text(ctx, v->band, font.font, GRect(area.origin.x, y + font.dy, area.size.w, text_h + 8),
                      GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, s_band_flow);

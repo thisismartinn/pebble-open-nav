@@ -147,13 +147,22 @@ def screen(platform, state):
     bf = font(band_font)
     # Speeding swaps the whole bottom caption for plain-words current/limit
     # (the middle distance + icon still carry the turn).
-    lines = (["54 km/h", "limit 50"] if state == "speeding"
+    lines = (["54 km/h", "Limit 50"] if state == "speeding"
              else ["Turn left onto", "Kim Ma"])
     total_h = len(lines) * (band_font + 4)
     y = band_y + ((H - band_y) - total_h) // 2
-    for ln in lines:
+    for i, ln in enumerate(lines):
         w = text_w(d, ln, ImageFont.truetype(bf.path, int(bf.size * s))) / s
-        txt((W - w) / 2, y, ln, bf, band_fg)
+        if state == "speeding" and i == 0:
+            # big dot before the speed, drawn as a shape (no ● glyph reliance)
+            r = max(2, band_font * 3 // 10)
+            total_w = w + 3 * r
+            x0 = (W - total_w) / 2
+            cx, cy = x0 + r, y + band_font / 2
+            d.ellipse([(cx - r) * s, (cy - r) * s, (cx + r) * s, (cy + r) * s], fill=band_fg)
+            txt(x0 + 3 * r, y, ln, bf, band_fg)
+        else:
+            txt((W - w) / 2, y, ln, bf, band_fg)
         y += band_font + 4
 
     if platform == "gabbro":
@@ -168,7 +177,7 @@ def screen(platform, state):
 PLATFORMS = [("flint 144x168 B/W", "flint"), ("emery 200x228 colour", "emery"), ("gabbro 260x260 round", "gabbro")]
 STATES = [
     ("normal", "NORMAL — as today"),
-    ("speeding", "SPEEDING (10s+ sustained) — colours unchanged; bottom caption swaps to 54 km/h / limit 50; buzz: 3 shorts once"),
+    ("speeding", "SPEEDING (10s+ sustained) — colours unchanged; bottom caption swaps to ● 54 km/h / Limit 50; buzz: 3 shorts once"),
     ("camera", "CAMERA AHEAD — top zone amber (B/W: flashes inverted on entry, then steady); buzz: 2 shorts; bottom unchanged"),
 ]
 
