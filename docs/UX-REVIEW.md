@@ -138,3 +138,48 @@ in sunlight, through a glove's worth of attention, doesn't belong.
 | 8 | Traffic layer on/off decision | phone | S |
 | 9 | Recents (idle sheet only) | phone | M |
 | 10 | Numeric limit swap while speeding (only after alpha emulator pass) | watch | M |
+
+## Two guardrail exceptions worth having on Vietnamese roads
+
+Mockups: `docs/mockups/guardrail-mockups.png` (generator:
+`docs/mockups/generate_mockups.py`), drawn at native sizes for flint
+(144×168 B/W), emery (200×228) and gabbro (260×260 round) — normal /
+speeding / camera-ahead.
+
+![Guardrail-exception mockups: normal, speeding, camera ahead, on flint, emery and gabbro](mockups/guardrail-mockups.png)
+
+**Why these two, here:** speeding and penalty-camera fines (speed, red
+light, phone use) are among the largest traffic penalties relative to
+income, the camera network in Hanoi/HCMC keeps growing, and with the
+phone pocketed the watch is the rider's *only* speedometer — today it
+shows no speed at all. That is a genuine gap stock Maps doesn't fill
+either, so it earns space a generic feature wouldn't. Everything else in
+the guardrails list stays out.
+
+**Design rules that keep them non-distracting:**
+
+1. **No new permanent element.** Speeding is a *state*, shown by the band
+   changing colour (red on colour watches, inverted on B/W) plus the
+   existing alpha triple-buzz — and, in the mockup's extension, the top
+   bar's minutes token swapping to `54/50` (current/limit) *only while*
+   speeding. The moment the rider slows, the screen is pixel-identical
+   to today. Same for cameras: amber band (inverted on B/W) for the
+   alert window, top bar and instruction text untouched.
+2. **Colour is never the only channel.** On B/W watches amber and red
+   both render as inversion, so each state also has its own buzz count —
+   camera: 2 shorts, speeding: 3 shorts, distinct from step (1×250 ms),
+   route (500 ms) and approach (150-100-150). If both fire together,
+   speeding wins (red + its buzz); the camera buzz is suppressed, not
+   queued behind it.
+3. **Phone computes, watch reacts.** Both states are already known
+   phone-side (`SpeedAlert`/`CameraAlert` in `AlphaFeatures.swift`); the
+   watch adds no logic beyond comparing the speed it already receives
+   with `SpeedLimit`. One phone-side refinement: while the phone's state
+   is speeding, suggest a 1 s poll so `54/50` never goes stale on a 10 s
+   poll stretch.
+4. **Data honesty for cameras.** Per ALPHA-FEATURE-FEASIBILITY §10 the
+   dataset starts as personal pins + OSM extract (8 mapped cameras in
+   greater Hanoi today) — the amber flash must only fire for alerts
+   actually in the dataset, and the ⓘ screen states coverage plainly.
+   An alert that cries wolf on incomplete data would train riders to
+   ignore the one signal that matters here.
