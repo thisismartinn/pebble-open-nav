@@ -46,7 +46,7 @@ enum { ST_WAITING = 0, ST_NO_TRIP = 1, ST_ROUTING = 2, ST_NO_PHONE = 3 };
 static Window *s_window;
 static Layer *s_layer;
 static GPath *s_nav_arrow;
-static GPath *s_warn_triangle;  // speeding caption glyph (alpha-feature)
+static GPath *s_warn_triangle, *s_warn_triangle_big;  // speeding caption glyph (alpha-feature)
 static GBitmap *s_icon;     // the icon of s_icon_code, loaded when first drawn
 static int s_icon_code;
 static GTextAttributes *s_band_flow;  // getafix: the band's lines follow the circle
@@ -581,13 +581,18 @@ static void prv_draw(Layer *layer, GContext *ctx) {
     }
     first[n] = '\0';
     const int fw = prv_text_w(first, font.font);
-    // Triangle is 14 px wide: centre it 7 + 4 px (gap) left of the text.
-    const GPoint centre = { (int16_t)(area.origin.x + (area.size.w - fw) / 2 - 11),
-                            (int16_t)(y + font.dy + font.h / 2) };
-    if (s_warn_triangle) {
+    // Centre on the digits' cap height, not the line box: the line centre sits
+    // high (measured on emulator: apex poked above the caps), so drop by h/6.
+    // Big triangle (18 px) on the big band font, small (14 px) otherwise; each
+    // centred (halfwidth + 4 px gap) left of the text.
+    GPath *tri = font.h >= 24 ? s_warn_triangle_big : s_warn_triangle;
+    const int tri_half = font.h >= 24 ? 9 : 7;
+    const GPoint centre = { (int16_t)(area.origin.x + (area.size.w - fw) / 2 - tri_half - 4),
+                            (int16_t)(y + font.dy + font.h / 2 + font.h / 6) };
+    if (tri) {
       graphics_context_set_fill_color(ctx, th.band_text);
-      gpath_move_to(s_warn_triangle, centre);
-      gpath_draw_filled(ctx, s_warn_triangle);
+      gpath_move_to(tri, centre);
+      gpath_draw_filled(ctx, tri);
     }
   }
   // The box is a little taller than the lines: Pebble only draws a line whose glyphs fit.
@@ -816,10 +821,14 @@ static void prv_window_load(Window *window) {
   static const GPathInfo arrow_info = { .num_points = 4, .points = arrow_points };
   s_nav_arrow = gpath_create(&arrow_info);
 
-  // Warning triangle for the speeding caption (alpha-feature), 14x12 around its centre.
+  // Warning triangle for the speeding caption (alpha-feature), around its centre:
+  // 14x12 for the small band font, 18x15 for the big one (emery/gabbro).
   static GPoint warn_points[] = { { 0, -6 }, { -7, 6 }, { 7, 6 } };
   static const GPathInfo warn_info = { .num_points = 3, .points = warn_points };
   s_warn_triangle = gpath_create(&warn_info);
+  static GPoint warn_big_points[] = { { 0, -7 }, { -9, 8 }, { 9, 8 } };
+  static const GPathInfo warn_big_info = { .num_points = 3, .points = warn_big_points };
+  s_warn_triangle_big = gpath_create(&warn_big_info);
 
   s_layer = layer_create(b);
   layer_set_update_proc(s_layer, prv_draw);
@@ -831,6 +840,7 @@ static void prv_window_unload(Window *window) {
   layer_destroy(s_layer);
   gpath_destroy(s_nav_arrow);
   gpath_destroy(s_warn_triangle);
+  gpath_destroy(s_warn_triangle_big);
   if (s_icon) gbitmap_destroy(s_icon);
   s_icon = NULL;
   s_icon_code = M_NONE;

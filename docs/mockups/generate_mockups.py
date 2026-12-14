@@ -187,11 +187,12 @@ def screen(platform, state):
         w = text_w(d, ln, ImageFont.truetype(bf.path, int(bf.size * s))) / s
         if state == "speeding" and i == 0:
             # filled warning triangle before the speed, drawn as a shape
-            # (no ▲ glyph reliance; matches the watch's GPath implementation)
-            r = max(2, band_font * 3 // 10)
+            # (no ▲ glyph reliance; matches the watch's GPath implementation,
+            # cap-centred: dropped by band_font/6 from the line centre)
+            r = max(2, band_font * 2 // 5)
             total_w = w + 3 * r
             x0 = (W - total_w) / 2
-            cx, cy = x0 + r, y + band_font / 2
+            cx, cy = x0 + r, y + band_font / 2 + band_font // 6
             pts = [(cx * s, (cy - r) * s), ((cx - r * 1.2) * s, (cy + r) * s), ((cx + r * 1.2) * s, (cy + r) * s)]
             d.polygon(pts, fill=band_fg)
             txt(x0 + 3 * r, y, ln, bf, band_fg)
