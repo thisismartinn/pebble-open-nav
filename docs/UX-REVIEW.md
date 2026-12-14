@@ -162,17 +162,18 @@ the guardrails list stays out.
    recolours the **top zone** (amber with black text on colour watches;
    inverted flash on entry, then steady inverted, on B/W) — the big
    coloured area is the sign, readable in peripheral vision. Speeding
-   never touches the top: it flashes the **bottom band** (red on colour,
-   inverted on B/W) and the bottom caption gains a `54/50`
-   (current/limit) line above the instruction. The top bar is identical
-   in every state, and the moment the state clears the screen is
+   changes **no colours anywhere**: the buzz is the alarm (owner's call —
+   a colour flash on top of it was two alarms for one event), and the
+   bottom caption gains a `54/50 km/h` (current/limit, unit included so
+   it parses instantly; full words would wrap in the 140 px band) line
+   above the instruction while sustained. The top bar is identical in
+   every state, and the moment the state clears the screen is
    pixel-identical to today.
-2. **Colour is never the only channel.** On B/W watches both states
-   invert, but in *different zones* (camera: top; speeding: bottom) and
-   with different buzz counts — camera: 2 shorts, speeding: 3 shorts,
-   distinct from step (1×250 ms), route (500 ms) and approach
-   (150-100-150). If both fire together, speeding wins (its buzz; the
-   camera buzz is suppressed, not queued behind it).
+2. **Colour is never the only channel.** Camera has its top-zone change
+   *and* a double-short buzz; speeding has its caption *and* a triple-
+   short buzz — distinct from step (1×250 ms), route (500 ms) and
+   approach (150-100-150). If both fire together, speeding wins (its
+   buzz; the camera buzz is suppressed, not queued behind it).
 3. **Phone computes, watch reacts — and speeding must be sustained.**
    `SustainedSpeedingTracker` (`AlphaFeatures.swift`) only lets the
    bottom-band flash fire after **10 s continuously over the limit**

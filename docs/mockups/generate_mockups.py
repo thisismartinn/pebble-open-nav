@@ -92,7 +92,9 @@ def screen(platform, state):
         d.text((x * s, y * s), t, font=ImageFont.truetype(f.path, int(f.size * s)), fill=fill, anchor=anchor)
 
     # --- band (draw first; gabbro clipped by circle mask below) ---
-    band_fill, band_fg = band_alert if state == "speeding" else band_normal
+    # Speeding never recolours the band either (owner's design): the buzz is
+    # the alarm, the caption line explains it. Colours only change for camera.
+    band_fill, band_fg = band_normal
     d.rectangle([0, band_y * s, W * s, H * s], fill=band_fill)
 
     # --- top bar ---
@@ -143,8 +145,9 @@ def screen(platform, state):
 
     # --- band text (unchanged in every state: the point of the design) ---
     bf = font(band_font)
-    # Speeding changes the bottom caption: current/limit line above the instruction.
-    lines = (["54/50", "Turn left onto", "Kim Ma"] if state == "speeding"
+    # Speeding changes the bottom caption: current/limit with unit above the
+    # instruction ("54/50 km/h" — full words would wrap in the 140px band).
+    lines = (["54/50 km/h", "Turn left onto", "Kim Ma"] if state == "speeding"
              else ["Turn left onto", "Kim Ma"])
     total_h = len(lines) * (band_font + 4)
     y = band_y + ((H - band_y) - total_h) // 2
@@ -165,7 +168,7 @@ def screen(platform, state):
 PLATFORMS = [("flint 144x168 B/W", "flint"), ("emery 200x228 colour", "emery"), ("gabbro 260x260 round", "gabbro")]
 STATES = [
     ("normal", "NORMAL — as today"),
-    ("speeding", "SPEEDING (10s+ sustained) — top unchanged; bottom band flashes red/inverted, caption gains 54/50; buzz: 3 shorts"),
+    ("speeding", "SPEEDING (10s+ sustained) — colours unchanged everywhere; bottom caption gains 54/50 km/h; buzz: 3 shorts once"),
     ("camera", "CAMERA AHEAD — top zone amber (B/W: flashes inverted on entry, then steady); buzz: 2 shorts; bottom unchanged"),
 ]
 

@@ -339,8 +339,19 @@ static void prv_update(void) {
     else if (v.screen == SCR_CONNECTING) v.status = TR("Connecting…", "Đang kết nối…");
     else v.status = TR("Disconnected", "Kết nối bị ngắt");
     // The phase hides the text: only the icon tells what comes after the corner.
-    strncpy(v.band, v.screen == SCR_DISCONNECTED ? TR("Connection lost", "Đã mất kết nối") : s_phase ? "" : s_instr,
-            sizeof(v.band) - 1);
+    // Speeding (alpha-feature) prepends current/limit to the caption — the
+    // buzz already fired; this just explains it. "54/50 km/h" is the compact
+    // form: full words ("54 km/h · limit 50") wrap badly in the 140 px band.
+    if (v.screen == SCR_DISCONNECTED) {
+      strncpy(v.band, TR("Connection lost", "Đã mất kết nối"), sizeof(v.band) - 1);
+    } else if (s_phase) {
+      v.band[0] = '\0';
+    } else if (prv_speeding()) {
+      const int n = snprintf(v.band, sizeof(v.band), "%d/%d km/h", s_speed_cms * 36 / 1000, s_speed_limit);
+      if (s_instr[0] && n > 0 && n < (int)sizeof(v.band)) snprintf(v.band + n, sizeof(v.band) - n, "\n%s", s_instr);
+    } else {
+      strncpy(v.band, s_instr, sizeof(v.band) - 1);
+    }
   }
   if (memcmp(&v, &s_view, sizeof(v)) != 0) {
     s_view = v;
@@ -529,19 +540,11 @@ static void prv_draw(Layer *layer, GContext *ctx) {
   }
 
   // Band: the instruction centred both ways in the text box, at most band_text_w wide (the
-  // odd pixel of the side padding goes left, as in the Figma). While speeding
-  // (alpha-feature) the band turns red — inverted on black-and-white — so it
-  // reads at a glance, like G Navigation's red flash.
-  const bool speeding = v->screen == SCR_NAV && prv_speeding();
-#ifdef PBL_COLOR
-  const GColor band_fill = speeding ? GColorDarkCandyAppleRed : th.band;
-  const GColor band_text = speeding ? GColorWhite : th.band_text;
-#else
-  const GColor band_fill = speeding ? th.fg : th.band;
-  const GColor band_text = speeding ? th.bg : th.band_text;
-#endif
-  if (speeding || !gcolor_equal(th.band, th.bg)) {
-    graphics_context_set_fill_color(ctx, band_fill);
+  // odd pixel of the side padding goes left, as in the Figma). Speeding changes only
+  // the caption text (see prv_update); colours never change for it — the buzz is
+  // the alarm, the caption just explains it.
+  if (!gcolor_equal(th.band, th.bg)) {
+    graphics_context_set_fill_color(ctx, th.band);
     graphics_fill_rect(ctx, GRect(0, L->band_y, w, h - L->band_y), 0, GCornerNone);
   }
   const GRect area = GRect((w - L->band_text_w + 1) / 2, L->band_y + L->band_pad_top, L->band_text_w,
@@ -563,7 +566,7 @@ static void prv_draw(Layer *layer, GContext *ctx) {
       y = area.origin.y + (area.size.h - text_h) / 2;
     }
   }
-  graphics_context_set_text_color(ctx, band_text);
+  graphics_context_set_text_color(ctx, th.band_text);
   // The box is a little taller than the lines: Pebble only draws a line whose glyphs fit.
   graphics_draw_text(ctx, v->band, font.font, GRect(area.origin.x, y + font.dy, area.size.w, text_h + 8),
                      GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, s_band_flow);

@@ -511,6 +511,8 @@ public enum WatchStep {
     /// corner being taken counts too: once the step after it is shown, that maneuver may be
     /// far away, but a missed turn must reach the watch fast.
     static func poll(_ u: GuidanceUpdate) -> Int {
+        // While the speeding caption is up (alpha-feature), keep its speed fresh.
+        if u.speedLimitKmh > 0 { return 1000 }
         let near = min(u.distanceToManeuver, u.distanceToCorner)
         if u.distanceFromRoute > countdownCorridor || near < 60 { return 1000 }
         if countdownSpeed(u) == 0, near < 300 { return 3000 }

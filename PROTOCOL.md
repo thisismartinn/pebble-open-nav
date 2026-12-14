@@ -280,16 +280,18 @@ speed-limit display (see `docs/ALPHA-FEATURE-FEASIBILITY.md`):
   `SustainedSpeedingTracker`, docs/UX-REVIEW.md). Sourced on the phone from
   Valhalla `/trace_attributes` (`edge.speed_limit`) snapped along the route;
   absent while that lookup has not succeeded. The top zone never changes for
-  speeding; a `54/50` caption line in the band is mocked up but not yet
-  implemented watch-side.
+  speeding; the watch shows `current/limit km/h` in the band caption only.
 - AppMessage: `SpeedLimit` (int32, km/h), forwarded by the JS only when
   present and > 0, like `ToCorner`. It is the 19th key in `package.json`
   (appended, so existing key ids keep their meaning), and the watch inbox
   grew 13 → 14 tuples (230 → 234 bytes) for it.
 - Watch (v0.6.0 on this branch): absent means unknown and never alerts.
-  When the last `Speed` exceeds it, the instruction band turns red
-  (inverted on black-and-white) and the watch buzzes three short times once
-  per speeding event.
+  No colours change for speeding: when the last `Speed` exceeds it, the
+  watch buzzes three short times once per speeding event, and the bottom
+  caption gains a `current/limit km/h` line (e.g. `54/50 km/h`) above the
+  instruction while the state lasts. (Camera-ahead, by contrast, recolours
+  the top zone — amber/flash-inverted — see docs/UX-REVIEW.md; not yet
+  implemented, it needs its dataset and an `AlertKind` key.)
 - Compatibility: an older watchapp simply never forwards the JSON key; an
   older nav app sends no key and the new watchapp reads unknown. No version
   gate change (`watchappNeeded` stays 0.5) because nothing breaks either way.
