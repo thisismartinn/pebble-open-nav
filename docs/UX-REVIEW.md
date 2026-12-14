@@ -189,7 +189,7 @@ the guardrails list stays out.
    recolour (and B/W entry flash on the existing 1 s tick) is watch-side
    work at implementation time.
    While flashing, the phone should also suggest a 1 s poll so the
-   `54/50` caption never goes stale on a 10 s stretch.
+   speed caption never goes stale on a 10 s stretch.
 4. **Data honesty for cameras.** Per ALPHA-FEATURE-FEASIBILITY §10 the
    dataset starts as personal pins + OSM extract (8 mapped cameras in
    greater Hanoi today) — the amber flash must only fire for alerts
