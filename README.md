@@ -39,6 +39,29 @@ phone on the handlebars. It works by car, bicycle or on foot too.
 - **Pebble section:** the watch's connection, the watch theme, **Share Trip Log** (a CSV of
   the last five trips), and both apps' versions, with a note when the watchapp is too old.
 
+### Alpha-feature branch (`alpha-feature`, not on `main`)
+
+Experimental additions from a G Navigation feature study — see `docs/UX-REVIEW.md` and
+`docs/ALPHA-FEATURE-FEASIBILITY.md`. Nothing below adds a screen, a colour, or a tap target:
+each state only swaps what is already on screen, only while it lasts.
+
+- **Speeding caption:** speed limits along the route come from Valhalla `/trace_attributes`.
+  After **10 s continuously over the limit** on a long stretch (immediately on short ones),
+  the watch buzzes three short times once and the bottom caption swaps to
+  `▲ 54 km/h` / `Limit 50` (Vietnamese: `Giới hạn 50`) until you slow down — the turn still
+  reads from the middle distance and icon, and the direction text returns when back under.
+- **Camera ahead (design + data spike, not yet on the watch):** the top zone turns amber
+  (flashing inverted on black-and-white watches) and the status bar swaps minutes for
+  `[camera] 300m`. Spike in `tools/camera-dataset/` — only 8 mapped cameras in greater
+  Hanoi today, so coverage is honestly sparse; personal pins and imports are the planned path.
+
+The speeding screenshots below are real QEMU emulator captures (the mock server serving a
+54 km/h step in a 50 limit):
+
+![Speeding caption on Pebble Time 2 (emery)](docs/mockups/emu-speeding-emery.png)
+![Speeding caption on Pebble 2 Duo (flint, black and white)](docs/mockups/emu-speeding-flint.png)
+![Speeding caption on Pebble Round 2 (gabbro)](docs/mockups/emu-speeding-gabbro.png)
+
 ## How it works
 
 ```
@@ -69,7 +92,8 @@ sideload with.
 4. Install the watchapp: open `navwatch/build/navwatch.pbw` with the Pebble app.
 5. Search for a place, tap **Go**, open **PebbleOpenNav** on the watch, and pocket the phone.
 
-Current versions: iPhone app **v0.6.1**, watchapp **v0.5.1**. Each app is released on its
+Current versions on this branch: iPhone app **v0.6.1**, watchapp **v0.6.0** (alpha; `main`
+is v0.5.1). Each app is released on its
 own; the footer asks for a watchapp update only when the iPhone app needs a newer one.
 
 ## Build it yourself
@@ -121,6 +145,8 @@ python3 navwatch/tools/build_icons.py
 | `navapp/Sources/Widget/` | The Live Activity |
 | `navwatch/src/c/`, `navwatch/src/pkjs/` | The watchapp, and its JavaScript |
 | `design/` | Watch layout spec and icon designs |
+| `docs/` | Feature studies, UI mockups and emulator screenshots |
+| `tools/camera-dataset/` | Camera dataset builder (OpenStreetMap → JSON) |
 | `PROTOCOL.md` | The phone ↔ JavaScript ↔ watch contract |
 
 A version of the iPhone app with Google Maps as a second map source (needs your own API key
@@ -138,6 +164,9 @@ during a trip. Trip logs stay on the phone until you share them.
 - iPhone only, and sideloaded rather than on the App Store.
 - Routing needs internet and uses a free public server without guarantees.
 - No traffic data in routing: traffic shows on the map, but routes and ETAs don't use it.
+- Alpha branch only: speed limits depend on the public Valhalla server answering
+  `/trace_attributes`; where it has no limit, the watch simply stays quiet. Camera data is
+  a spike (8 mapped cameras in greater Hanoi), not enforcement coverage.
 
 ## Credits
 Map data © [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors (ODbL).
