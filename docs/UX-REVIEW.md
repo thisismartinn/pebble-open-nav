@@ -198,3 +198,28 @@ the guardrails list stays out.
    actually in the dataset, and the ⓘ screen states coverage plainly.
    An alert that cries wolf on incomplete data would train riders to
    ignore the one signal that matters here.
+
+**Status-bar camera token (how the icon fits, mockups v5).** While a
+camera is inside its alert window, the top bar's *minutes* token swaps
+to `[camera glyph] 300m` — remaining distance and ETA stay, so the bar
+still answers the trip questions and the camera token is the only
+addition, only for seconds. Minutes is the right sacrifice: it's the
+most redundant token (remaining km + ETA clock already bracket it).
+If a platform's measured widths ever overflow, drop ETA next — never
+overlap, never shrink below the layout's font sizes.
+
+- **Glyph:** drawn procedurally in `prv_draw` (filled body rect +
+  top bump + lens circle punched in the top-zone colour), ~13×10 px on
+  small watches, ~16×12 on big ones. No bitmap resources or icon
+  pipeline, tints with the top-bar foreground automatically (black on
+  amber, white on inverted B/W), and crisp at 1-bit. A bitmap camera
+  from `build_icons.py` is the fallback if the drawn glyph reads poorly
+  on hardware.
+- **Distance:** phone sends `AlertKind` + `AlertDistM` (appended keys,
+  §10); the watch dead-reckons the distance down with the last speed
+  exactly like the maneuver distance, and the phone suggests 1 s polls
+  while an alert is active. Buzz: double-short once on entering the
+  window; speeding's triple-short suppresses it if both fire.
+- **Zones stay independent:** camera owns the top zone + status token;
+  sustained speeding owns the bottom caption. Both can show at once;
+  neither borrows the other's space.

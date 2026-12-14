@@ -98,31 +98,63 @@ def screen(platform, state):
     d.rectangle([0, band_y * s, W * s, H * s], fill=band_fill)
 
     # --- top bar ---
+    # Camera-ahead swaps the minutes token for [camera icon] + distance
+    # (remaining and ETA stay; the swap lasts only inside the alert window).
     remain = "2.9km"
-    mins = "5min"   # top bar never changes for speeding (owner's design)
+    cam = state == "camera"
+    mins = "300m" if cam else "5min"
     eta = "ETA 03:23"
+    ICON_W = {"flint": 13, "emery": 16, "gabbro": 17}[platform]
+    ICON_H = {"flint": 10, "emery": 12, "gabbro": 13}[platform]
+    icon_w = ICON_W if cam else 0
+    icon_gap = 3 if cam else 0
+
+    def draw_camera_icon(x, y):
+        w_, h_ = ICON_W, ICON_H
+        d.rounded_rectangle([x * s, (y + h_ * 0.25) * s, (x + w_) * s, (y + h_) * s],
+                            radius=max(1, int(h_ * 0.18 * s)), fill=fg)
+        bw = w_ * 0.4
+        d.rectangle([ (x + (w_ - bw) / 2) * s, y * s, (x + (w_ - bw) / 2 + bw) * s, (y + h_ * 0.32) * s], fill=fg)
+        r = h_ * 0.22
+        cx, cy = x + w_ / 2, y + h_ * 0.62
+        d.ellipse([(cx - r) * s, (cy - r) * s, (cx + r) * s, (cy + r) * s], fill=bg_top)
+
+    def scaled_w(t, f):
+        return text_w(d, t, ImageFont.truetype(f.path, int(f.size * s))) / s
+
     if platform == "gabbro":
         f = font(top_font)
         txt(W / 2, 6, remain, f, fg, "ma")
         right = f"{mins}  {eta}"
-        txt(W / 2, 30, right, f, fg, "ma")
+        total_w = icon_w + icon_gap + scaled_w(right, f)
+        x0 = (W - total_w) / 2
+        if cam:
+            draw_camera_icon(x0, 33)
+        txt(x0 + icon_w + icon_gap, 30, right, f, fg)
         dist_y, dist_x, icon_cx = 78, 38, 188
         dist_text = "980m"
     elif platform == "emery":
         f = font(top_font)
         txt(4, 3, remain, f, fg)
         right = f"{mins}  {eta}"
-        rw = text_w(d, right, ImageFont.truetype(f.path, int(f.size * s))) / s
-        txt(W - 4 - rw, 3, right, f, fg)
+        rw = icon_w + icon_gap + scaled_w(right, f)
+        x0 = W - 4 - rw
+        if cam:
+            draw_camera_icon(x0, 4)
+        txt(x0 + icon_w + icon_gap, 3, right, f, fg)
         dist_y, dist_x, icon_cx = 52, 8, 148
         dist_text = None
     else:
         f = fit_font(d, remain, 44, top_font)
         txt(4, 3, remain, f, fg)
         right = f"{mins} {eta}"
-        rf = fit_font(d, right, 92, top_font)
-        rw = text_w(d, right, ImageFont.truetype(rf.path, int(rf.size * s))) / s
-        txt(W - 3 - rw, 3, right, rf, fg)
+        remain_w = scaled_w(remain, f)
+        rf = fit_font(d, right, max(40, W - 3 - (remain_w + 6) - icon_w - icon_gap), top_font)
+        rw = icon_w + icon_gap + scaled_w(right, rf)
+        x0 = W - 3 - rw
+        if cam:
+            draw_camera_icon(x0, 4)
+        txt(x0 + icon_w + icon_gap, 3, right, rf, fg)
         dist_y, dist_x, icon_cx = 30, 6, 112
         dist_text = None
 
@@ -178,7 +210,7 @@ PLATFORMS = [("flint 144x168 B/W", "flint"), ("emery 200x228 colour", "emery"), 
 STATES = [
     ("normal", "NORMAL — as today"),
     ("speeding", "SPEEDING (10s+ sustained) — colours unchanged; bottom caption swaps to ● 54 km/h / Limit 50; buzz: 3 shorts once"),
-    ("camera", "CAMERA AHEAD — top zone amber (B/W: flashes inverted on entry, then steady); buzz: 2 shorts; bottom unchanged"),
+    ("camera", "CAMERA AHEAD — top zone amber (B/W: flashes inverted on entry, then steady); status bar swaps minutes for [cam] 300m; buzz: 2 shorts"),
 ]
 
 cols, rows = len(PLATFORMS), len(STATES)
