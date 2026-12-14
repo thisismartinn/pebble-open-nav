@@ -39,6 +39,19 @@ extension Array where Element == SpeedLimitSegment {
         }
         return lo > 0 ? self[lo - 1].limitKmh : 0
     }
+
+    /// Metres left in the segment the rider is in at `alongM` (0 when past the end
+    /// or no segments). The sustained-speeding gate keys off this: see
+    /// `SpeedAlert.longSegmentMinM`.
+    public func segmentRemainingM(atAlongM alongM: Double) -> Double {
+        var lo = 0, hi = count
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if self[mid].startM <= alongM { lo = mid + 1 } else { hi = mid }
+        }
+        guard lo > 0 else { return 0 }
+        return Swift.max(0, self[lo - 1].endM - alongM)
+    }
 }
 
 /// Speeding state for one sample, mirroring G Navigation's settings model:
@@ -61,6 +74,69 @@ public enum SpeedAlert {
 
     /// cm/s (the watch protocol's `Speed` unit) to km/h.
     public static func kmh(fromCms cms: Int) -> Double { Double(cms) * 3.6 / 100 }
+
+    /// Sustained-overspeed confirmation on long limit segments (design:
+    /// docs/UX-REVIEW.md, guardrail exceptions). The watch flashes the bottom
+    /// band only after this many continuous seconds over the limit, so an
+    /// overtake or a GPS spike never false-alarms.
+    public static let sustainedRequiredSeconds = 10.0
+    /// A limit segment at least this long remaining counts as "long distance":
+    /// brief overspeed on it is ignored until sustained; short segments flash
+    /// immediately (a 10 s delay could outlast them).
+    public static let longSegmentMinM = 1000.0
+}
+
+/// Accumulates continuous overspeed time and reports when it is sustained
+/// enough to flash. Dips at/under the limit of at most `dipToleranceSeconds`
+/// (a speedometer flutter, a stale fix) pause the accumulation instead of
+/// resetting it; a longer dip resets and re-arms. Sample gaps are capped so
+/// a suspended app can't inflate the count.
+public struct SustainedSpeedingTracker: Sendable {
+    /// Seconds of continuous overspeed required before flashing.
+    public var requiredSeconds: Double
+    public var dipToleranceSeconds = 2.0
+    public private(set) var isFlashing = false
+    private var accumulated = 0.0
+    private var lastSampleAt: Date?
+    private var underSince: Date?
+
+    public init(requiredSeconds: Double = SpeedAlert.sustainedRequiredSeconds) {
+        self.requiredSeconds = requiredSeconds
+    }
+
+    /// Feed one speed sample; returns true while sustained speeding should be
+    /// shown (flash the watch's bottom band).
+    public mutating func update(speedKmh: Double, limitKmh: Int, marginKmh: Int = 0, at now: Date) -> Bool {
+        let over = SpeedAlert.state(speedKmh: speedKmh, limitKmh: limitKmh, marginKmh: marginKmh) == .speeding
+        if requiredSeconds <= 0 {
+            isFlashing = over
+            lastSampleAt = now
+            return isFlashing
+        }
+        guard let last = lastSampleAt else {
+            lastSampleAt = now
+            accumulated = 0
+            isFlashing = false
+            return isFlashing
+        }
+        let dt = min(max(now.timeIntervalSince(last), 0), 5)
+        lastSampleAt = now
+        if over {
+            if let underSince, now.timeIntervalSince(underSince) > dipToleranceSeconds {
+                accumulated = 0
+            }
+            underSince = nil
+            accumulated += dt
+            isFlashing = accumulated >= requiredSeconds
+        } else {
+            if underSince == nil { underSince = now }
+            if now.timeIntervalSince(underSince ?? now) > dipToleranceSeconds {
+                accumulated = 0
+                isFlashing = false
+            }
+        }
+        return isFlashing
+    }
 }
 
 /// Enforcement-camera kinds G Navigation alerts on. PebbleOpenNav has no

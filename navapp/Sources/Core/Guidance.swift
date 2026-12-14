@@ -134,7 +134,9 @@ public struct GuidanceUpdate: Sendable {
     /// Speed along the route towards the next maneuver in m/s: 0 when unknown, standing
     /// still, or not making progress along the route.
     public let speed: Double
-    /// Speed limit at `along`, km/h (alpha-feature); 0 = unknown.
+    /// Effective speed limit for the watch's alert, km/h (alpha-feature):
+    /// 0 = no alert (unknown limit, or overspeed not yet sustained on a long
+    /// segment — see `SustainedSpeedingTracker`).
     public let speedLimitKmh: Int
     /// When the GPS fix these numbers come from was taken.
     public let fixTime: Date
@@ -218,6 +220,10 @@ public final class Guidance {
     /// The last update worked out from a fix: one placed on the route, or before any,
     /// the route's first fix held at its start.
     private var lastPlaced: GuidanceUpdate?
+    /// Sustained-overspeed confirmation for the watch's bottom-band flash
+    /// (alpha-feature): on long limit segments the limit is only sent to the
+    /// watch once overspeed has held for `SpeedAlert.sustainedRequiredSeconds`.
+    private var speedingTracker = SustainedSpeedingTracker()
 
     public init(route: Route) {
         self.route = route
@@ -377,6 +383,15 @@ public final class Guidance {
         let remaining = max(0, route.totalLength - along)
         let arrived = placed && nextIndex == maneuvers.count - 1 && toCorner <= arrivalRadius
 
+        // Alpha-feature: the limit reaches the watch only when sustained
+        // overspeed should flash (long segments: after the confirmation
+        // window; short segments: immediately). 0 = watch shows no limit.
+        let rawLimit = route.speedLimits.speedLimit(atAlongM: along)
+        let longSegment = route.speedLimits.segmentRemainingM(atAlongM: along) >= SpeedAlert.longSegmentMinM
+        speedingTracker.requiredSeconds = longSegment ? SpeedAlert.sustainedRequiredSeconds : 0
+        let effectiveLimit = speedingTracker.update(speedKmh: routeSpeed * 3.6, limitKmh: rawLimit, at: time)
+            ? rawLimit : 0
+
         let u = GuidanceUpdate(
             maneuver: maneuvers[shownIndex],
             icon: route.icons[shownIndex],
@@ -389,7 +404,7 @@ public final class Guidance {
             distanceFromRoute: best.d,
             along: along,
             speed: routeSpeed,
-            speedLimitKmh: route.speedLimits.speedLimit(atAlongM: along),
+            speedLimitKmh: effectiveLimit,
             fixTime: time,
             arrived: arrived,
             needsReroute: offRouteCount >= offRouteFixes,

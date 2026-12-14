@@ -330,6 +330,31 @@ if alphaCheck {
     check(!CameraAlert.isDue(distanceM: 400, speedKmh: 60, speeding: false), "camera not due at 400 m / 60 km/h")
     check(!CameraAlert.isDue(distanceM: -1, speedKmh: 60, speeding: true), "passed camera is not due")
 
+    check(segments.segmentRemainingM(atAlongM: 100) == 400, "segment remaining at 100 m is 400 m")
+    check(segments.segmentRemainingM(atAlongM: 800) == 1450, "segment remaining at 800 m is 1450 m")
+
+    // Sustained speeding: flash only after 10 s continuous over (margin 0, limit 50).
+    func at(_ s: Double) -> Date { Date(timeIntervalSince1970: s) }
+    var tracker = SustainedSpeedingTracker()
+    var flashing = false
+    for s in 0...9 { flashing = tracker.update(speedKmh: 60, limitKmh: 50, at: at(Double(s))) }
+    check(!flashing, "sustained: not flashing at 9 s over")
+    flashing = tracker.update(speedKmh: 60, limitKmh: 50, at: at(10))
+    check(flashing, "sustained: flashing at 10 s over")
+    // A 1 s dip under the limit pauses but does not reset.
+    _ = tracker.update(speedKmh: 45, limitKmh: 50, at: at(11))
+    flashing = tracker.update(speedKmh: 60, limitKmh: 50, at: at(12))
+    check(flashing, "sustained: 1 s dip tolerated, still flashing")
+    // A long dip re-arms: underspeed for >2 s clears, then a fresh 10 s is needed.
+    _ = tracker.update(speedKmh: 45, limitKmh: 50, at: at(13))
+    _ = tracker.update(speedKmh: 45, limitKmh: 50, at: at(16))
+    flashing = tracker.update(speedKmh: 60, limitKmh: 50, at: at(17))
+    check(!flashing, "sustained: long dip re-arms, not flashing on return")
+    // Short segments (required 0) flash immediately.
+    var instant = SustainedSpeedingTracker(requiredSeconds: 0)
+    check(instant.update(speedKmh: 60, limitKmh: 50, at: at(20)), "sustained: required 0 flashes on first over sample")
+    check(!instant.update(speedKmh: 60, limitKmh: 0, at: at(21)), "sustained: unknown limit never flashes")
+
     print(failures == 0 ? "alpha-check OK" : "alpha-check FAILED (\(failures))")
     exit(failures == 0 ? 0 : 1)
 }

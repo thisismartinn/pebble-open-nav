@@ -274,9 +274,14 @@ Branch `alpha-feature` adds one optional key, evaluated from G Navigation's
 speed-limit display (see `docs/ALPHA-FEATURE-FEASIBILITY.md`):
 
 - HTTP `/step` JSON: `speedLimit` (int, km/h), present only on step payloads
-  when a limit is known at the fix (`GuidanceUpdate.speedLimitKmh > 0`).
-  Sourced on the phone from Valhalla `/trace_attributes` (`edge.speed_limit`)
-  snapped along the route; absent while that lookup has not succeeded.
+  when a limit is known at the fix **and** overspeed is confirmed
+  (`GuidanceUpdate.speedLimitKmh > 0`): immediately on short limit segments,
+  after 10 s continuously over on long ones (≥1 km remaining —
+  `SustainedSpeedingTracker`, docs/UX-REVIEW.md). Sourced on the phone from
+  Valhalla `/trace_attributes` (`edge.speed_limit`) snapped along the route;
+  absent while that lookup has not succeeded. The top zone never changes for
+  speeding; a `54/50` caption line in the band is mocked up but not yet
+  implemented watch-side.
 - AppMessage: `SpeedLimit` (int32, km/h), forwarded by the JS only when
   present and > 0, like `ToCorner`. It is the 19th key in `package.json`
   (appended, so existing key ids keep their meaning), and the watch inbox

@@ -158,25 +158,36 @@ the guardrails list stays out.
 
 **Design rules that keep them non-distracting:**
 
-1. **No new permanent element.** Speeding is a *state*, shown by the band
-   changing colour (red on colour watches, inverted on B/W) plus the
-   existing alpha triple-buzz — and, in the mockup's extension, the top
-   bar's minutes token swapping to `54/50` (current/limit) *only while*
-   speeding. The moment the rider slows, the screen is pixel-identical
-   to today. Same for cameras: amber band (inverted on B/W) for the
-   alert window, top bar and instruction text untouched.
-2. **Colour is never the only channel.** On B/W watches amber and red
-   both render as inversion, so each state also has its own buzz count —
-   camera: 2 shorts, speeding: 3 shorts, distinct from step (1×250 ms),
-   route (500 ms) and approach (150-100-150). If both fire together,
-   speeding wins (red + its buzz); the camera buzz is suppressed, not
-   queued behind it.
-3. **Phone computes, watch reacts.** Both states are already known
-   phone-side (`SpeedAlert`/`CameraAlert` in `AlphaFeatures.swift`); the
-   watch adds no logic beyond comparing the speed it already receives
-   with `SpeedLimit`. One phone-side refinement: while the phone's state
-   is speeding, suggest a 1 s poll so `54/50` never goes stale on a 10 s
-   poll stretch.
+1. **No new permanent element; each state owns one zone.** Camera-ahead
+   recolours the **top zone** (amber with black text on colour watches;
+   inverted flash on entry, then steady inverted, on B/W) — the big
+   coloured area is the sign, readable in peripheral vision. Speeding
+   never touches the top: it flashes the **bottom band** (red on colour,
+   inverted on B/W) and the bottom caption gains a `54/50`
+   (current/limit) line above the instruction. The top bar is identical
+   in every state, and the moment the state clears the screen is
+   pixel-identical to today.
+2. **Colour is never the only channel.** On B/W watches both states
+   invert, but in *different zones* (camera: top; speeding: bottom) and
+   with different buzz counts — camera: 2 shorts, speeding: 3 shorts,
+   distinct from step (1×250 ms), route (500 ms) and approach
+   (150-100-150). If both fire together, speeding wins (its buzz; the
+   camera buzz is suppressed, not queued behind it).
+3. **Phone computes, watch reacts — and speeding must be sustained.**
+   `SustainedSpeedingTracker` (`AlphaFeatures.swift`) only lets the
+   bottom-band flash fire after **10 s continuously over the limit**
+   (owner's 10–15 s range; dip tolerance 2 s so a flutter doesn't reset,
+   sample gaps capped at 5 s). This applies on *long* limit segments
+   (≥1 km remaining in the current segment — the "long distance route"
+   case); on short segments the flash is immediate, since a 10 s delay
+   could outlast the segment. Implementation: `Guidance` sends the
+   limit to the watch only while flashing, so the watch's existing
+   speed-vs-limit comparison inherits the delay unchanged. Camera state
+   needs the §10 dataset plus an appended `AlertKind` key; the top-zone
+   recolour (and B/W entry flash on the existing 1 s tick) is watch-side
+   work at implementation time.
+   While flashing, the phone should also suggest a 1 s poll so the
+   `54/50` caption never goes stale on a 10 s stretch.
 4. **Data honesty for cameras.** Per ALPHA-FEATURE-FEASIBILITY §10 the
    dataset starts as personal pins + OSM extract (8 mapped cameras in
    greater Hanoi today) — the amber flash must only fire for alerts

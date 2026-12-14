@@ -63,19 +63,28 @@ def screen(platform, state):
         W, H = 200, 228
         bg_top, fg = GREEN, WHITE
         band_normal = (WHITE, BLACK)
-        band_alert = (RED, WHITE) if state == "speeding" else (AMBER, BLACK)
+        band_alert = (RED, WHITE)  # speeding only; camera recolours the top zone instead
         top_font, dist_font = 13, 38
         band_y, band_font = 128, 19
     else:  # gabbro 260x260 round colour light
         W, H = 260, 260
         bg_top, fg = GREEN, WHITE
         band_normal = (WHITE, BLACK)
-        band_alert = (RED, WHITE) if state == "speeding" else (AMBER, BLACK)
+        band_alert = (RED, WHITE)
         top_font, dist_font = 16, 38
         band_y, band_font = 142, 21
 
+    # Camera-ahead recolours the TOP zone (the sign): amber + black text on
+    # colour watches; inverted (flashes at entry, then steady) on B/W.
+    # Speeding never touches the top zone — it flashes the bottom band.
+    if state == "camera":
+        if platform == "flint":
+            bg_top, fg = BLACK, WHITE
+        else:
+            bg_top, fg = AMBER, BLACK
+
     img = Image.new("RGB" if platform != "gabbro" else "RGBA", (W * SCALE, H * SCALE),
-                    bg_top if platform != "gabbro" else (0, 0, 0, 0))
+                    bg_top if platform != "gabbro" else (*bg_top, 255))
     d = ImageDraw.Draw(img)
     s = SCALE
 
@@ -83,14 +92,12 @@ def screen(platform, state):
         d.text((x * s, y * s), t, font=ImageFont.truetype(f.path, int(f.size * s)), fill=fill, anchor=anchor)
 
     # --- band (draw first; gabbro clipped by circle mask below) ---
-    band_fill, band_fg = band_normal if state == "normal" else band_alert
+    band_fill, band_fg = band_alert if state == "speeding" else band_normal
     d.rectangle([0, band_y * s, W * s, H * s], fill=band_fill)
 
     # --- top bar ---
     remain = "2.9km"
-    mins = "5min"
-    if state == "speeding":
-        mins = "54/50"   # swap: current speed / limit, ETA keeps its place
+    mins = "5min"   # top bar never changes for speeding (owner's design)
     eta = "ETA 03:23"
     if platform == "gabbro":
         f = font(top_font)
@@ -136,7 +143,9 @@ def screen(platform, state):
 
     # --- band text (unchanged in every state: the point of the design) ---
     bf = font(band_font)
-    lines = ["Turn left onto", "Kim Ma"]
+    # Speeding changes the bottom caption: current/limit line above the instruction.
+    lines = (["54/50", "Turn left onto", "Kim Ma"] if state == "speeding"
+             else ["Turn left onto", "Kim Ma"])
     total_h = len(lines) * (band_font + 4)
     y = band_y + ((H - band_y) - total_h) // 2
     for ln in lines:
@@ -156,8 +165,8 @@ def screen(platform, state):
 PLATFORMS = [("flint 144x168 B/W", "flint"), ("emery 200x228 colour", "emery"), ("gabbro 260x260 round", "gabbro")]
 STATES = [
     ("normal", "NORMAL — as today"),
-    ("speeding", "SPEEDING — band red/inverted; top bar swaps minutes for 54/50; buzz: 3 shorts"),
-    ("camera", "CAMERA AHEAD — band amber/flash; buzz: 2 shorts; text unchanged"),
+    ("speeding", "SPEEDING (10s+ sustained) — top unchanged; bottom band flashes red/inverted, caption gains 54/50; buzz: 3 shorts"),
+    ("camera", "CAMERA AHEAD — top zone amber (B/W: flashes inverted on entry, then steady); buzz: 2 shorts; bottom unchanged"),
 ]
 
 cols, rows = len(PLATFORMS), len(STATES)
