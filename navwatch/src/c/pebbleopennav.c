@@ -508,7 +508,7 @@ static void prv_draw(Layer *layer, GContext *ctx) {
   // watches; on B/W it flashes inverted for 2 s on entry, then stays inverted.
   if (v->cam) {
 #ifdef PBL_COLOR
-    th.bg = GColorYellow;
+    th.bg = GColorChromeYellow;  // #FFAA00 true amber: between normal green and alert red
     th.fg = GColorBlack;
 #else
     const int64_t since = prv_now_ms() - s_cam_since_ms;
