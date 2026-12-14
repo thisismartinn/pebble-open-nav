@@ -165,9 +165,12 @@ the guardrails list stays out.
    changes **no colours anywhere**: the buzz is the alarm (owner's call —
    a colour flash on top of it was two alarms for one event), and the
    bottom caption **swaps entirely** for two plain lines —
-   `● 54 km/h` / `Limit 50` (VI: `Giới hạn 50`; the dot is drawn as a
-   shape, as system fonts have no guaranteed `●` glyph) — while
-   sustained. The
+   `▲ 54 km/h` / `Limit 50` (VI: `Giới hạn 50`) — while sustained. The
+   triangle is drawn as a `GPath` shape (system fonts have no guaranteed
+   `▲` glyph); it beat the original dot and seven other candidates
+   (`docs/mockups/speed-glyph-candidates.png`): warning semantics that
+   match Vietnam's triangular road signs, and legible at 13 px in 1-bit
+   where outline+`!` goes muddy and text glyphs (`•`, `!`) read too light.
    turn still reads from the middle distance + icon, and the direction
    caption returns the moment the rider is back under the limit. The
    top bar is identical in every state, and the moment the state clears

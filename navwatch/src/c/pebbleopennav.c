@@ -46,6 +46,7 @@ enum { ST_WAITING = 0, ST_NO_TRIP = 1, ST_ROUTING = 2, ST_NO_PHONE = 3 };
 static Window *s_window;
 static Layer *s_layer;
 static GPath *s_nav_arrow;
+static GPath *s_warn_triangle;  // speeding caption glyph (alpha-feature)
 static GBitmap *s_icon;     // the icon of s_icon_code, loaded when first drawn
 static int s_icon_code;
 static GTextAttributes *s_band_flow;  // getafix: the band's lines follow the circle
@@ -568,8 +569,9 @@ static void prv_draw(Layer *layer, GContext *ctx) {
     }
   }
   graphics_context_set_text_color(ctx, th.band_text);
-  // Speeding caption (alpha-feature): a filled dot before its first line,
-  // drawn as a shape — the system fonts have no guaranteed ● glyph.
+  // Speeding caption (alpha-feature): a filled warning triangle before its
+  // first line, drawn as a GPath shape — the system fonts have no guaranteed
+  // ▲ glyph, and a triangle reads as caution at 13 px where a dot is a bullet.
   if (v->screen == SCR_NAV && !s_phase && prv_speeding()) {
     char first[24];
     int n = 0;
@@ -579,13 +581,14 @@ static void prv_draw(Layer *layer, GContext *ctx) {
     }
     first[n] = '\0';
     const int fw = prv_text_w(first, font.font);
-    int r = font.h * 3 / 10;
-    if (r < 2) r = 2;
-    const GPoint centre = { (int16_t)(area.origin.x + (area.size.w - fw) / 2 - 2 * r),
+    // Triangle is 14 px wide: centre it 7 + 4 px (gap) left of the text.
+    const GPoint centre = { (int16_t)(area.origin.x + (area.size.w - fw) / 2 - 11),
                             (int16_t)(y + font.dy + font.h / 2) };
-    graphics_context_set_fill_color(ctx, th.band_text);
-    graphics_fill_circle(ctx, centre, (uint16_t)r);
-    graphics_context_set_fill_color(ctx, th.band);
+    if (s_warn_triangle) {
+      graphics_context_set_fill_color(ctx, th.band_text);
+      gpath_move_to(s_warn_triangle, centre);
+      gpath_draw_filled(ctx, s_warn_triangle);
+    }
   }
   // The box is a little taller than the lines: Pebble only draws a line whose glyphs fit.
   graphics_draw_text(ctx, v->band, font.font, GRect(area.origin.x, y + font.dy, area.size.w, text_h + 8),
@@ -813,6 +816,11 @@ static void prv_window_load(Window *window) {
   static const GPathInfo arrow_info = { .num_points = 4, .points = arrow_points };
   s_nav_arrow = gpath_create(&arrow_info);
 
+  // Warning triangle for the speeding caption (alpha-feature), 14x12 around its centre.
+  static GPoint warn_points[] = { { 0, -6 }, { -7, 6 }, { 7, 6 } };
+  static const GPathInfo warn_info = { .num_points = 3, .points = warn_points };
+  s_warn_triangle = gpath_create(&warn_info);
+
   s_layer = layer_create(b);
   layer_set_update_proc(s_layer, prv_draw);
   layer_add_child(root, s_layer);
@@ -822,6 +830,7 @@ static void prv_window_load(Window *window) {
 static void prv_window_unload(Window *window) {
   layer_destroy(s_layer);
   gpath_destroy(s_nav_arrow);
+  gpath_destroy(s_warn_triangle);
   if (s_icon) gbitmap_destroy(s_icon);
   s_icon = NULL;
   s_icon_code = M_NONE;

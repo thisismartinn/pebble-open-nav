@@ -186,12 +186,14 @@ def screen(platform, state):
     for i, ln in enumerate(lines):
         w = text_w(d, ln, ImageFont.truetype(bf.path, int(bf.size * s))) / s
         if state == "speeding" and i == 0:
-            # big dot before the speed, drawn as a shape (no ● glyph reliance)
+            # filled warning triangle before the speed, drawn as a shape
+            # (no ▲ glyph reliance; matches the watch's GPath implementation)
             r = max(2, band_font * 3 // 10)
             total_w = w + 3 * r
             x0 = (W - total_w) / 2
             cx, cy = x0 + r, y + band_font / 2
-            d.ellipse([(cx - r) * s, (cy - r) * s, (cx + r) * s, (cy + r) * s], fill=band_fg)
+            pts = [(cx * s, (cy - r) * s), ((cx - r * 1.2) * s, (cy + r) * s), ((cx + r * 1.2) * s, (cy + r) * s)]
+            d.polygon(pts, fill=band_fg)
             txt(x0 + 3 * r, y, ln, bf, band_fg)
         else:
             txt((W - w) / 2, y, ln, bf, band_fg)
@@ -209,7 +211,7 @@ def screen(platform, state):
 PLATFORMS = [("flint 144x168 B/W", "flint"), ("emery 200x228 colour", "emery"), ("gabbro 260x260 round", "gabbro")]
 STATES = [
     ("normal", "NORMAL — as today"),
-    ("speeding", "SPEEDING (10s+ sustained) — colours unchanged; bottom caption swaps to ● 54 km/h / Limit 50; buzz: 3 shorts once"),
+    ("speeding", "SPEEDING (10s+ sustained) — colours unchanged; bottom caption swaps to ▲ 54 km/h / Limit 50; buzz: 3 shorts once"),
     ("camera", "CAMERA AHEAD — top zone amber (B/W: flashes inverted on entry, then steady); status bar swaps minutes for [cam] 300m; buzz: 2 shorts"),
 ]
 
