@@ -287,3 +287,21 @@ Hanoi today. The dataset has to be *built*, in layers:
   greater Hanoi"), never imply enforcement coverage.
 - Every alert carries its `source` for debugging via the trip log.
 - Freshness: Layer 2 is a snapshot; show its build date in the ⓘ screen.
+
+### Spike results (2026-12-15, alpha-feature branch)
+
+- `tools/camera-dataset/build_camera_dataset.py` (Overpass fetch with
+  mirror retries; PBF/osmium noted as the production path) →
+  `tools/camera-dataset/cameras-hanoi.json`: **8 unique cameras** in the
+  greater-Hanoi bbox (8 `speed_camera` nodes + 1 enforcement relation
+  duplicating its device node, deduped), 7 of 8 with a `dir_deg` direction.
+  All kind `speed`; no red-light enforcement relations mapped there yet.
+- Phone-side matching implemented in `AlphaFeatures.swift` (`CameraPin`,
+  `CameraDataset`, `alerts(on:)`: snap to route ≤50 m, direction within
+  ±45° when known, sorted by distance along) with `navsim --alpha` tests.
+  Note: pins carry explicit `CodingKeys` (`dir_deg`) — a default-strategy
+  decoder silently drops the direction and disables the direction check.
+- Emulator pass for speeding (see UX-REVIEW): caption verified on
+  emery/flint/gabbro QEMU screenshots (`docs/mockups/emu-speeding-*.png`).
+- Still open: personal-pin UI, import path, `AlertKind`/`AlertDistM` keys
+  and watch top-zone/status-token rendering, dataset refresh via PBF.

@@ -355,6 +355,26 @@ if alphaCheck {
     check(instant.update(speedKmh: 60, limitKmh: 50, at: at(20)), "sustained: required 0 flashes on first over sample")
     check(!instant.update(speedKmh: 60, limitKmh: 0, at: at(21)), "sustained: unknown limit never flashes")
 
+    // Camera dataset spike: decode the file schema and match pins onto a route.
+    let datasetJSON = Data(#"""
+    {"generated":"2026-12-15T00:00:00+00:00","bbox":[20.9,105.6,21.25,106.1],
+     "source":"OpenStreetMap via Overpass API (ODbL)","cameras":[
+      {"id":"osm:node:1","lat":21.0,"lon":105.805,"kind":"speed","dir_deg":90,"source":"osm"},
+      {"id":"osm:node:2","lat":21.001,"lon":105.805,"kind":"speed","dir_deg":90,"source":"osm"},
+      {"id":"osm:node:3","lat":21.0,"lon":105.815,"kind":"redLightSpeed","dir_deg":270,"source":"osm"}]}
+    """#.utf8)
+    let dataset = try? JSONDecoder().decode(CameraDataset.self, from: datasetJSON)
+    check(dataset?.cameras.count == 3, "camera dataset decodes (3 pins)")
+    let eastRoute = Route(shape: [Coordinate(lat: 21, lon: 105.80), Coordinate(lat: 21, lon: 105.81),
+                                  Coordinate(lat: 21, lon: 105.82)],
+                          maneuvers: [], totalTime: 300)
+    let matched = dataset?.cameras.alerts(on: eastRoute) ?? []
+    check(matched.count == 1 && matched.first?.pin.id == "osm:node:1",
+          "camera matching keeps only the on-route, right-direction pin (got \(matched.map(\.pin.id)))")
+    check(abs((matched.first?.alongM ?? -1) - 520) < 5,
+          "camera along-route distance ≈520 m (got \(matched.first?.alongM ?? -1))")
+    check((matched.first?.distanceFromRouteM ?? 99) < 1, "camera on the route line (<1 m off)")
+
     print(failures == 0 ? "alpha-check OK" : "alpha-check FAILED (\(failures))")
     exit(failures == 0 ? 0 : 1)
 }

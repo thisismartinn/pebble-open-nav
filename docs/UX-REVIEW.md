@@ -194,7 +194,11 @@ the guardrails list stays out.
    recolour (and B/W entry flash on the existing 1 s tick) is watch-side
    work at implementation time.
    While flashing, the phone should also suggest a 1 s poll so the
-   speed caption never goes stale on a 10 s stretch.
+   speed caption never goes stale on a 10 s stretch. Verified on the
+   Pebble emulator (QEMU screenshots `docs/mockups/emu-speeding-*.png`:
+   emery/flint/gabbro all render the swapped caption correctly, no
+   overflow at 144 px). Vietnamese caption glyphs come from the
+   Vietnamese language pack, not stock emulator fonts.
 4. **Data honesty for cameras.** Per ALPHA-FEATURE-FEASIBILITY §10 the
    dataset starts as personal pins + OSM extract (8 mapped cameras in
    greater Hanoi today) — the amber flash must only fire for alerts

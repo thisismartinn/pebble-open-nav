@@ -143,7 +143,7 @@ public struct SustainedSpeedingTracker: Sendable {
 /// camera data source yet (Valhalla doesn't carry cameras; OSM
 /// `highway=speed_camera` nodes would be the open-data source), so this is
 /// the alert *policy* only: when to warn, how far ahead.
-public enum CameraKind: String, Sendable, CaseIterable {
+public enum CameraKind: String, Decodable, Sendable, CaseIterable {
     case speed, redLightSpeed, enforcement, busLane, hov
     case phoneUse, followingDistance, noise, dummy, other
 }
@@ -162,6 +162,71 @@ public enum CameraAlert {
         guard distanceM >= 0 else { return false }
         if distanceM <= alertDistanceM(speedKmh: speedKmh) { return true }
         return speeding && distanceM <= 150
+    }
+}
+
+// MARK: - Camera dataset (spike: tools/camera-dataset/build_camera_dataset.py)
+
+/// One enforcement camera from a dataset file (`cameras-hanoi.json` schema:
+/// id, lat, lon, kind, dir_deg, source). Personal pins/imports use the same shape.
+public struct CameraPin: Decodable, Sendable, Equatable {
+    public let id: String
+    public let lat: Double
+    public let lon: Double
+    public let kind: CameraKind
+    public let dirDeg: Double?
+    public let source: String
+
+    public var coordinate: Coordinate { Coordinate(lat: lat, lon: lon) }
+
+    enum CodingKeys: String, CodingKey {
+        case id, lat, lon, kind, source
+        case dirDeg = "dir_deg"
+    }
+}
+
+/// A camera matched onto a route: where along it, and how far off the line.
+public struct RouteCameraAlert: Sendable, Equatable {
+    public let pin: CameraPin
+    public let alongM: Double
+    public let distanceFromRouteM: Double
+}
+
+/// The dataset file format (`tools/camera-dataset/cameras-hanoi.json`).
+public struct CameraDataset: Decodable, Sendable {
+    public let generated: String
+    public let bbox: [Double]
+    public let source: String
+    public let cameras: [CameraPin]
+}
+
+extension Array where Element == CameraPin {
+    /// Pins near `route`, in route order. A pin matches when it snaps within
+    /// `maxDistanceM` of the route line and — when it carries a direction —
+    /// the route's bearing there is within `directionToleranceDeg` of it
+    /// (cameras enforce one direction of travel).
+    public func alerts(on route: Route, maxDistanceM: Double = 50,
+                       directionToleranceDeg: Double = 45) -> [RouteCameraAlert] {
+        let shape = route.shape, cum = route.cumulative
+        guard shape.count >= 2 else { return [] }
+        var out: [RouteCameraAlert] = []
+        for pin in self {
+            var best: (along: Double, dist: Double, bearing: Double)?
+            for i in 0..<(shape.count - 1) {
+                let (t, dist) = project(pin.coordinate, onto: shape[i], shape[i + 1])
+                if best == nil || dist < best!.dist {
+                    best = (cum[i] + t * (cum[i + 1] - cum[i]), dist, shape[i].bearing(to: shape[i + 1]))
+                }
+            }
+            guard let b = best, b.dist <= maxDistanceM else { continue }
+            if let dir = pin.dirDeg {
+                var diff = abs(b.bearing - dir).truncatingRemainder(dividingBy: 360)
+                if diff > 180 { diff = 360 - diff }
+                guard diff <= directionToleranceDeg else { continue }
+            }
+            out.append(RouteCameraAlert(pin: pin, alongM: b.along, distanceFromRouteM: b.dist))
+        }
+        return out.sorted { $0.alongM < $1.alongM }
     }
 }
 
