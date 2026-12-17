@@ -6,7 +6,7 @@
 set -uo pipefail
 cd "$(dirname "$0")/.."
 SDK=$(xcrun --show-sdk-path)
-ARGS=(-typecheck -swift-version 5 -target arm64-apple-ios17.0-macabi -sdk "$SDK"
+ARGS=(-typecheck -swift-version 5 -target "$(uname -m)-apple-ios17.0-macabi" -sdk "$SDK"
   -Fsystem "$SDK/System/iOSSupport/System/Library/Frameworks"
   -I "$SDK/System/iOSSupport/usr/lib/swift" -L "$SDK/System/iOSSupport/usr/lib/swift")
 status=0
