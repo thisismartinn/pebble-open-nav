@@ -16,7 +16,11 @@
 #define BT_LOST_MS 10000        // Bluetooth to the phone down for this long: Disconnected
 #define END_SCREEN_MS 10000
 #define SWITCH_M 10             // ToCorner phase: the next step's full screen below this
-#define APPROACH_M 100          // the approach buzz
+#define APPROACH_M 100          // fallback approach buzz distance when speed is 0
+#define APPROACH_MIN_M 50       // speed-aware approach window lower bound
+#define APPROACH_MAX_M 150      // speed-aware approach window upper bound
+#define APPROACH_SEC 8          // approach buzz lead time in seconds
+#define SPEED_YIELD_M 70        // keep turn caption visible instead of speeding inside this radius
 #define BUZZ_GAP_MS 2000        // between the end of one buzz and the start of the next
 #define BUZZ_STALE_MS 3000      // a buzz still waiting after this long is dropped
 
@@ -50,7 +54,7 @@ static GPath *s_warn_triangle, *s_warn_triangle_big;  // speeding caption glyph 
 static GBitmap *s_icon;     // the icon of s_icon_code, loaded when first drawn
 static int s_icon_code;
 static GTextAttributes *s_band_flow;  // getafix: the band's lines follow the circle
-static AppTimer *s_poll_timer, *s_second_timer, *s_switch_timer;
+static AppTimer *s_poll_timer, *s_second_timer, *s_switch_timer, *s_flash_timer;
 static int64_t s_poll_due_ms;
 
 // The current step, as received. Distance and remaining are at the GPS fix, which
@@ -64,6 +68,7 @@ static int64_t s_cam_since_ms;          // when the current camera alert arrived
 static int s_last_moved;                // metres dead-reckoned since the fix (set by prv_predict)
 static int s_to_corner = -1;    // ToCorner: metres to the corner being taken (-1: not sent)
 static int64_t s_rx_ms;
+static int64_t s_stopped_since_ms;  // when speed hit 0 inside a ToCorner phase
 // The ToCorner phase: the step arrived ahead of the corner being taken, so the screen
 // shows its icon and counts down to that corner, without text, until under SWITCH_M.
 // Ends for good for this step: a step without ToCorner, or the local switch.
@@ -100,7 +105,12 @@ static bool s_vi = false;
 // Light/Dark choice is reused; with Automatic the watch guesses by the time of day.
 #define PERSIST_KEY_LIGHT 1
 #define PERSIST_KEY_AUTO 2
+#define PERSIST_KEY_SOUND 3
 static bool s_light = false;
+static bool s_sound = true;
+#ifdef PBL_RGB_BACKLIGHT
+static int s_backlight_tint = 0;  // 0: system default, 1: amber (camera), 2: red (speeding/lost)
+#endif
 
 // fg is the top bar, distance and icon on the step screens, and the subtitle on the
 // start and end screens; band and band_text are only used by the step screens.
@@ -161,6 +171,8 @@ static Fonts s_fonts;
 typedef struct {
   uint8_t screen, maneuver;
   bool light;
+  bool speeding;                       // warning block currently shown in band
+  uint8_t cam_flash;                   // B/W inverted camera flash state
   const char *title;                   // start and end screens
   const char *status;                  // top bar instead of the distances
   char num[12], unit[4];               // distance to the next maneuver
@@ -197,10 +209,39 @@ static void prv_predict(int *dist, int *to_corner, int *remain_m, int64_t *remai
   if (remain_ms) *remain_ms = (int64_t)s_remain_s * 1000 > spent ? (int64_t)s_remain_s * 1000 - spent : 0;
 }
 
-// Speeding (alpha-feature): over the limit the phone sent, at the last known
-// speed. cm/s to km/h is x36/1000. No limit (0) is never speeding.
+static int prv_speed_kmh(void) {
+  return (s_speed_cms * 36 + 500) / 1000;
+}
+
+// Speeding (alpha-feature): avoid integer truncation mismatch against the phone by
+// comparing scaled cm/s * 36 against limit * 1000 directly.
 static bool prv_speeding(void) {
-  return s_speed_limit > 0 && s_speed_cms * 36 / 1000 > s_speed_limit;
+  return s_speed_limit > 0 && s_speed_cms > 0 && (int64_t)s_speed_cms * 36 > (int64_t)s_speed_limit * 1000;
+}
+
+static int prv_approach_m(void) {
+  if (s_speed_cms <= 0) return APPROACH_M;
+  int m = (s_speed_cms * APPROACH_SEC) / 100;
+  if (m < APPROACH_MIN_M) return APPROACH_MIN_M;
+  if (m > APPROACH_MAX_M) return APPROACH_MAX_M;
+  return m;
+}
+
+static bool prv_turn_critical(int dist) {
+  return (s_maneuver >= M_ROUNDABOUT_RIGHT && s_maneuver <= M_ROUNDABOUT_UTURN) || dist <= SPEED_YIELD_M;
+}
+
+static void prv_sync_backlight(const View *v) {
+#ifdef PBL_RGB_BACKLIGHT
+  const int want = (v->screen == SCR_DISCONNECTED || v->speeding) ? 2 : v->cam ? 1 : 0;
+  if (want == s_backlight_tint) return;
+  s_backlight_tint = want;
+  if (want == 2) light_set_color_rgb888(0xFF1800);
+  else if (want == 1) light_set_color_rgb888(0xFF8800);
+  else light_set_system_color();
+#else
+  (void)v;
+#endif
 }
 
 // Distance to the maneuver: number and unit ("800" "m", "1.2" "km"), on two lines except on round screens.
@@ -243,7 +284,51 @@ static int prv_screen(void) {
   return s_bt_down_ms || now - s_reply_ms >= CONNECTING_MS ? SCR_CONNECTING : SCR_NAV;
 }
 
-// --- Buzzes ---
+// --- Buzzes & Chimes ---
+
+static void prv_play_chime(int buzz) {
+#ifdef PBL_SPEAKER
+  if (!s_sound || speaker_is_muted()) return;
+  static const SpeakerNote step_notes[] = {
+    { 84, SpeakerWaveformTriangle, 55, 0, 0 },
+    { 88, SpeakerWaveformTriangle, 70, 0, 0 },
+  };
+  static const SpeakerNote approach_notes[] = {
+    { 79, SpeakerWaveformSine, 45, 0, 0 },
+    { 83, SpeakerWaveformSine, 55, 0, 0 },
+  };
+  static const SpeakerNote route_notes[] = {
+    { 76, SpeakerWaveformTriangle, 55, 0, 0 },
+    { 79, SpeakerWaveformTriangle, 55, 0, 0 },
+    { 84, SpeakerWaveformTriangle, 80, 0, 0 },
+  };
+  static const SpeakerNote camera_notes[] = {
+    { 93, SpeakerWaveformTriangle, 60, 0, 0 },
+    { 0, SpeakerWaveformSine, 50, 0, 0 },
+    { 93, SpeakerWaveformTriangle, 60, 0, 0 },
+  };
+  static const SpeakerNote speeding_notes[] = {
+    { 74, SpeakerWaveformTriangle, 65, 0, 0 },
+    { 0, SpeakerWaveformSine, 45, 0, 0 },
+    { 74, SpeakerWaveformTriangle, 65, 0, 0 },
+    { 0, SpeakerWaveformSine, 45, 0, 0 },
+    { 74, SpeakerWaveformTriangle, 65, 0, 0 },
+  };
+  switch (buzz) {
+    case BUZZ_STEP: speaker_play_notes(step_notes, ARRAY_LENGTH(step_notes), 80); break;
+    case BUZZ_ROUTE: speaker_play_notes(route_notes, ARRAY_LENGTH(route_notes), 85); break;
+    case BUZZ_CAMERA: speaker_play_notes(camera_notes, ARRAY_LENGTH(camera_notes), 85); break;
+    case BUZZ_SPEEDING: speaker_play_notes(speeding_notes, ARRAY_LENGTH(speeding_notes), 85); break;
+    default: speaker_play_notes(approach_notes, ARRAY_LENGTH(approach_notes), 70); break;
+  }
+#else
+  (void)buzz;
+#endif
+}
+
+static bool prv_buzz_is_nav(int buzz) {
+  return buzz == BUZZ_ROUTE || buzz == BUZZ_STEP || buzz == BUZZ_APPROACH;
+}
 
 static void prv_buzz_play(int buzz) {
   static const uint32_t approach[] = { 150, 100, 150 };
@@ -266,6 +351,8 @@ static void prv_buzz_play(int buzz) {
       ms = 400;
       break;
   }
+  light_enable_interaction();
+  prv_play_chime(buzz);
   APP_LOG(APP_LOG_LEVEL_INFO, "buzz %d (%d ms)", buzz, ms);
   s_buzz_free_ms = prv_now_ms() + ms + BUZZ_GAP_MS;
 }
@@ -279,12 +366,16 @@ static void prv_buzz_due(void *data) {
   else prv_buzz_play(buzz);
 }
 
-// Buzzes now, or once BUZZ_GAP_MS has passed since the last one ended. A newer buzz
-// replaces the one waiting.
+// Buzzes now, or once BUZZ_GAP_MS has passed since the last one ended.
+// Navigation cues (turn, reroute, approach) cannot be overwritten by waiting advisory alerts.
 static void prv_buzz(int buzz) {
   const int64_t now = prv_now_ms();
   if (s_buzz_waiting == BUZZ_NONE && now >= s_buzz_free_ms) {
     prv_buzz_play(buzz);
+    return;
+  }
+  if (prv_buzz_is_nav(s_buzz_waiting) && !prv_buzz_is_nav(buzz)) {
+    APP_LOG(APP_LOG_LEVEL_INFO, "buzz %d ignored behind nav %d", buzz, s_buzz_waiting);
     return;
   }
   APP_LOG(APP_LOG_LEVEL_INFO, "buzz %d waits (replaces %d)", buzz, s_buzz_waiting);
@@ -301,6 +392,13 @@ static void prv_switch_due(void *data) {
   s_switch_timer = NULL;
   prv_update();
 }
+
+#ifndef PBL_COLOR
+static void prv_flash_due(void *data) {
+  s_flash_timer = NULL;
+  prv_update();
+}
+#endif
 
 // The ToCorner count drops under SWITCH_M between two of the once-a-second updates:
 // wake up for that moment.
@@ -328,8 +426,7 @@ static void prv_update(void) {
     strncpy(v.sub, s_gps[0] ? s_gps : TR("Waiting for phone…", "Đang chờ điện thoại…"), sizeof(v.sub) - 1);
   } else if (v.screen == SCR_END) {
     v.title = s_arrived ? TR("You have arrived", "Bạn đã tới nơi") : TR("Navigation ended", "Đã kết thúc chỉ đường");
-    strncpy(v.sub, s_arrived ? TR("Navigation ended", "Đã kết thúc chỉ đường")
-                             : TR("Stopped on phone", "Đã dừng trên điện thoại"), sizeof(v.sub) - 1);
+    if (!s_arrived) strncpy(v.sub, TR("Stopped on phone", "Đã dừng trên điện thoại"), sizeof(v.sub) - 1);
   } else {
     int dist, to_corner, remain_m;
     int64_t remain_ms;
@@ -337,13 +434,27 @@ static void prv_update(void) {
     // Camera ahead (alpha-feature): dead-reckon like the maneuver distance.
     v.cam_m = s_alert_dist > s_last_moved ? s_alert_dist - s_last_moved : 0;
     v.cam = v.screen == SCR_NAV && s_alert_kind > 0 && v.cam_m > 0;
+#ifndef PBL_COLOR
+    if (v.cam) {
+      const int64_t since = prv_now_ms() - s_cam_since_ms;
+      v.cam_flash = (since >= 2000 || ((since / 500) % 2) == 0) ? 1 : 0;
+      if (since >= 0 && since < 2000 && !s_flash_timer) {
+        s_flash_timer = app_timer_register((uint32_t)(500 - (since % 500)), prv_flash_due, NULL);
+      }
+    } else if (s_flash_timer) {
+      app_timer_cancel(s_flash_timer);
+      s_flash_timer = NULL;
+    }
+#endif
     // The local switch to the step's full screen, silent: the step's buzz was the cue.
     if (s_phase && to_corner < SWITCH_M) {
       s_phase = false;
+      s_stopped_since_ms = 0;
       APP_LOG(APP_LOG_LEVEL_INFO, "switch %d at %d m to the corner, %d m to go", (int)s_step_id, to_corner, dist);
     }
     prv_schedule_switch();
-    if (s_approach && dist <= APPROACH_M) {
+    const int am = prv_approach_m();
+    if (s_approach && dist <= am) {
       s_approach = false;
       APP_LOG(APP_LOG_LEVEL_INFO, "approach at %d m", dist);
       prv_buzz(BUZZ_APPROACH);
@@ -353,24 +464,36 @@ static void prv_update(void) {
     if (v.screen == SCR_NAV) prv_format_top(&v, remain_m, remain_ms);
     else if (v.screen == SCR_CONNECTING) v.status = TR("Connecting…", "Đang kết nối…");
     else v.status = TR("Disconnected", "Kết nối bị ngắt");
-    // The phase hides the text: only the icon tells what comes after the corner.
-    // Speeding (alpha-feature) swaps the whole caption for current/limit in
-    // plain words — the buzz already fired; this just explains it. The turn
-    // still reads from the middle distance + icon, and the direction text
-    // returns the moment the rider is back under the limit.
+
+    if (s_phase) {
+      if (s_speed_cms == 0) {
+        if (!s_stopped_since_ms) s_stopped_since_ms = prv_now_ms();
+      } else {
+        s_stopped_since_ms = 0;
+      }
+    } else {
+      s_stopped_since_ms = 0;
+    }
+    const bool show_corner_instr =
+        s_phase && s_stopped_since_ms > 0 && prv_now_ms() - s_stopped_since_ms >= 3000;
+    v.speeding = v.screen == SCR_NAV && !s_phase && prv_speeding() && !prv_turn_critical(dist);
+
     if (v.screen == SCR_DISCONNECTED) {
       strncpy(v.band, TR("Connection lost", "Đã mất kết nối"), sizeof(v.band) - 1);
-    } else if (s_phase) {
+    } else if (s_phase && !show_corner_instr) {
       v.band[0] = '\0';
-    } else if (prv_speeding()) {
+    } else if (v.speeding) {
+      int kmh = prv_speed_kmh();
+      if (kmh <= s_speed_limit) kmh = s_speed_limit + 1;
       snprintf(v.band, sizeof(v.band), s_vi ? "%d km/h\nGiới hạn %d" : "%d km/h\nLimit %d",
-               s_speed_cms * 36 / 1000, s_speed_limit);
+               kmh, s_speed_limit);
     } else {
       strncpy(v.band, s_instr, sizeof(v.band) - 1);
     }
   }
   if (memcmp(&v, &s_view, sizeof(v)) != 0) {
     s_view = v;
+    prv_sync_backlight(&v);
     layer_mark_dirty(s_layer);
   }
 }
@@ -463,18 +586,23 @@ static void prv_draw_message(GContext *ctx, GRect b, const View *v, Theme th) {
       title_h = h;
     }
   }
-  const int sub_h = graphics_text_layout_get_content_size(v->sub, F->sub.font, GRect(0, 0, w, 100),
-                                                          GTextOverflowModeWordWrap, GTextAlignmentCenter).h + 1;
+  const int sub_h = v->sub[0]
+      ? graphics_text_layout_get_content_size(v->sub, F->sub.font, GRect(0, 0, w, 100),
+                                              GTextOverflowModeWordWrap, GTextAlignmentCenter).h + 1
+      : 0;
+  const int gap = v->sub[0] ? 10 : 0;
   const int arrow_h = 46;  // Figma lays out the rotated arrow in its 45.5x45.9 bounding box
-  int y = (b.size.h - (arrow_h + 2 + title_h + 10 + sub_h)) / 2;
+  int y = (b.size.h - (arrow_h + 2 + title_h + gap + sub_h)) / 2;
   gpath_move_to(s_nav_arrow, GPoint(b.size.w / 2, y + arrow_h / 2));
   prv_draw_arrow(ctx, s_nav_arrow, th.arrow);
   y += arrow_h + 2;
   graphics_context_set_text_color(ctx, th.title);
   prv_text(ctx, title, F->title, GRect(10, y, w, title_h + 8), GTextAlignmentCenter);
-  y += title_h + 10;
-  graphics_context_set_text_color(ctx, th.fg);
-  prv_text(ctx, v->sub, F->sub, GRect(10, y, w, sub_h + 8), GTextAlignmentCenter);
+  if (v->sub[0]) {
+    y += title_h + gap;
+    graphics_context_set_text_color(ctx, th.fg);
+    prv_text(ctx, v->sub, F->sub, GRect(10, y, w, sub_h + 8), GTextAlignmentCenter);
+  }
 }
 
 // Height of the band text laid out with its first line box at y. On getafix the lines
@@ -511,8 +639,7 @@ static void prv_draw(Layer *layer, GContext *ctx) {
     th.bg = GColorChromeYellow;  // #FFAA00 true amber: between normal green and alert red
     th.fg = GColorBlack;
 #else
-    const int64_t since = prv_now_ms() - s_cam_since_ms;
-    if (since >= 2000 || ((since / 500) % 2) == 0) {
+    if (v->cam_flash) {
       const GColor t = th.bg;
       th.bg = th.fg;
       th.fg = t;
@@ -534,23 +661,31 @@ static void prv_draw(Layer *layer, GContext *ctx) {
     prv_text(ctx, v->status, F->status, GRect(4, y, w - 8, F->status.h + 2), GTextAlignmentCenter);
   } else {
     const int mins_w = prv_text_w(v->mins, F->top.font), eta_w = prv_text_w(v->eta, F->top.font);
+    const int remain_w = prv_text_w(v->remain, F->remain.font);
     // Camera ahead (alpha-feature): the minutes token swaps for [glyph] + distance;
-    // remaining and ETA stay. Only for the alert window, then minutes returns.
+    // remaining and ETA stay unless ETA would collide on narrow screens.
     char cam_text[16] = "";
     const int glyph_w = L->big ? 17 : 13, glyph_h = L->big ? 13 : 10;
     int tok_w = mins_w;
     if (v->cam) {
-      if (v->cam_m < 1000) snprintf(cam_text, sizeof(cam_text), "%dm", v->cam_m);
-      else snprintf(cam_text, sizeof(cam_text), "%d.%dkm", v->cam_m / 1000, (v->cam_m % 1000) / 100);
+      const int cm = v->cam_m;
+      if (cm < 100) snprintf(cam_text, sizeof(cam_text), "%dm", (cm / 5) * 5);
+      else if (cm < 1000) snprintf(cam_text, sizeof(cam_text), "%dm", (cm / 10) * 10);
+      else if (cm < 100000) snprintf(cam_text, sizeof(cam_text), TR("%d.%dkm", "%d,%dkm"), cm / 1000, (cm % 1000) / 100);
+      else snprintf(cam_text, sizeof(cam_text), "%dkm", cm / 1000);
       tok_w = glyph_w + 3 + prv_text_w(cam_text, F->top.font);
     }
-    int x = w - 4 - eta_w - 8 - tok_w, y = L->top1_y;
+    bool show_eta;
+    int x, y = L->top1_y;
     if (L->top2_y) {
       prv_text(ctx, v->remain, F->remain, GRect(0, y, w, F->remain.h + 2), GTextAlignmentCenter);
-      x = (w - (tok_w + 8 + eta_w)) / 2;
+      show_eta = (tok_w + 8 + eta_w) <= (w - 48);
+      x = show_eta ? (w - (tok_w + 8 + eta_w)) / 2 : (w - tok_w) / 2;
       y = L->top2_y;
     } else {
-      prv_text(ctx, v->remain, F->remain, GRect(4, y, w / 2, F->remain.h + 2), GTextAlignmentLeft);
+      show_eta = (4 + remain_w + 6 + tok_w + 8 + eta_w + 4) <= w;
+      prv_text(ctx, v->remain, F->remain, GRect(4, y, remain_w + 2, F->remain.h + 2), GTextAlignmentLeft);
+      x = show_eta ? (w - 4 - eta_w - 8 - tok_w) : (w - 4 - tok_w);
     }
     if (v->cam) {
       prv_draw_camera_glyph(ctx, x, y + (F->top.h - glyph_h) / 2, glyph_w, glyph_h, th.fg, th.bg);
@@ -559,7 +694,7 @@ static void prv_draw(Layer *layer, GContext *ctx) {
     } else {
       prv_text(ctx, v->mins, F->top, GRect(x, y, mins_w + 2, F->top.h + 2), GTextAlignmentLeft);
     }
-    prv_text(ctx, v->eta, F->top, GRect(x + tok_w + 8, y, eta_w + 2, F->top.h + 2), GTextAlignmentLeft);
+    if (show_eta) prv_text(ctx, v->eta, F->top, GRect(x + tok_w + 8, y, eta_w + 2, F->top.h + 2), GTextAlignmentLeft);
   }
 
   // Middle: the distance block (64x55, right-aligned), a 20 px gap and the icon box, centred
@@ -632,7 +767,7 @@ static void prv_draw(Layer *layer, GContext *ctx) {
   // block reads as one caption. Triangle: GPath shape (no guaranteed ▲ glyph
   // in the system fonts), centred on the digits' cap height (the line centre
   // sits high — measured on emulator — so drop by h/6).
-  if (v->screen == SCR_NAV && !s_phase && prv_speeding()) {
+  if (v->speeding) {
     char first[24], second[64];
     int n = 0;
     while (v->band[n] && v->band[n] != '\n' && n < (int)sizeof(first) - 1) {
@@ -720,10 +855,30 @@ static void prv_show_ended(bool arrived) {
     app_timer_cancel(s_poll_timer);
     s_poll_timer = NULL;
   }
+  if (s_flash_timer) {
+    app_timer_cancel(s_flash_timer);
+    s_flash_timer = NULL;
+  }
   s_buzz_waiting = BUZZ_NONE;  // it would come after the end tap
   // One light tap: the end screen says it all, and the system long pulse (500 ms) is too strong.
   static const uint32_t ended_vibe[] = { 120 };
   vibes_enqueue_custom_pattern((VibePattern){ .durations = ended_vibe, .num_segments = ARRAY_LENGTH(ended_vibe) });
+  light_enable_interaction();
+#ifdef PBL_RGB_BACKLIGHT
+  if (s_backlight_tint != 0) {
+    s_backlight_tint = 0;
+    light_set_system_color();
+  }
+#endif
+#ifdef PBL_SPEAKER
+  if (arrived && s_sound && !speaker_is_muted()) {
+    static const SpeakerNote arrived_notes[] = {
+      { 84, SpeakerWaveformTriangle, 70, 0, 0 },
+      { 91, SpeakerWaveformTriangle, 110, 0, 0 },
+    };
+    speaker_play_notes(arrived_notes, ARRAY_LENGTH(arrived_notes), 75);
+  }
+#endif
   app_timer_register(END_SCREEN_MS, prv_quit, NULL);
 }
 
@@ -752,34 +907,51 @@ static void prv_take_step(DictionaryIterator *iter) {
   s_speed_limit = (t = dict_find(iter, MESSAGE_KEY_SpeedLimit)) && t->value->int32 > 0 ? t->value->int32 : 0;
   // Camera ahead (alpha-feature): absent reads as no alert, like SpeedLimit.
   const bool was_cam = s_alert_kind > 0 && s_alert_dist > 0;
+  const int prev_alert_dist = s_alert_dist;
   s_alert_kind = (t = dict_find(iter, MESSAGE_KEY_AlertKind)) && t->value->int32 > 0 ? t->value->int32 : 0;
   s_alert_dist = (t = dict_find(iter, MESSAGE_KEY_AlertDistM)) && t->value->int32 > 0 ? t->value->int32 : 0;
   s_rx_ms = prv_now_ms();
-  if (!was_cam && s_alert_kind > 0 && s_alert_dist > 0) {
+  const bool new_cam = s_alert_kind > 0 && s_alert_dist > 0 && (!was_cam || s_alert_dist > prev_alert_dist + 30);
+  if (new_cam) {
     s_cam_since_ms = s_rx_ms;  // B/W entry flash runs from here
-    if (had_step) prv_buzz(BUZZ_CAMERA);  // once on entering the alert window
+#ifndef PBL_COLOR
+    if (s_flash_timer) {
+      app_timer_cancel(s_flash_timer);
+      s_flash_timer = NULL;
+    }
+#endif
   }
-  if (had_step && !was_speeding && prv_speeding()) prv_buzz(BUZZ_SPEEDING);  // once per speeding event
+  const bool new_speeding = !was_speeding && prv_speeding();
   s_lost = false;  // a good step ends Disconnected
 
   s_had_trip = s_trip = true;
   // Two turns in a row can have the same maneuver and text ("Turn right" into
   // unnamed alleys); the step id tells them apart. Without ids (an older nav app)
   // a new maneuver or text is a new step.
-  if (!had_step || s_step_id != old_step_id ||
-      (s_step_id == 0 && (s_maneuver != old_maneuver || strcmp(old_instr, s_instr) != 0))) {
+  const bool new_step = !had_step || s_step_id != old_step_id ||
+                        (s_step_id == 0 && (s_maneuver != old_maneuver || strcmp(old_instr, s_instr) != 0));
+  if (new_step) {
     // New step: the ToCorner phase if the corner being taken is still ahead, the
     // approach buzz only if still ahead (in the phase: only past that corner), and a
     // buzz (not for the trip's first step; the long one for a new route).
     int dist;
     prv_predict(&dist, NULL, NULL, NULL);
     s_phase = s_to_corner >= 0;
-    s_approach = dist > APPROACH_M && (!s_phase || s_distance - s_to_corner > APPROACH_M);
+    s_stopped_since_ms = 0;
+    const int am = prv_approach_m();
+    s_approach = dist > am && (!s_phase || s_distance - s_to_corner > am);
     APP_LOG(APP_LOG_LEVEL_INFO, "new step %d (%d) at %d m, corner %d m", (int)s_step_id, s_maneuver, dist,
             s_to_corner);
-    if (had_step) prv_buzz(s_step_id / 1000 != old_step_id / 1000 ? BUZZ_ROUTE : BUZZ_STEP);
   } else if (s_to_corner < 0) {
     s_phase = false;  // the phone has passed the corner
+    s_stopped_since_ms = 0;
+  }
+  // Priority: navigation cues (route/step) never wait behind advisory alerts,
+  // and speeding suppresses a simultaneous camera buzz.
+  if (had_step) {
+    if (new_step) prv_buzz(s_step_id / 1000 != old_step_id / 1000 ? BUZZ_ROUTE : BUZZ_STEP);
+    else if (new_speeding) prv_buzz(BUZZ_SPEEDING);
+    else if (new_cam) prv_buzz(BUZZ_CAMERA);
   }
   // Close to the turn: don't wait out a 3 s poll (an older nav app sends no Poll).
   if (!dict_find(iter, MESSAGE_KEY_Poll) && prv_near() && s_poll_timer &&
@@ -812,6 +984,13 @@ static void prv_inbox_received(DictionaryIterator *iter, void *context) {
     if (!persist_exists(PERSIST_KEY_AUTO) || persist_read_bool(PERSIST_KEY_AUTO) != automatic) {
       persist_write_bool(PERSIST_KEY_AUTO, automatic);
     }
+  }
+  if ((t = dict_find(iter, MESSAGE_KEY_Sound))) {
+    const bool sound = t->value->int32 != 0;
+    if (!persist_exists(PERSIST_KEY_SOUND) || persist_read_bool(PERSIST_KEY_SOUND) != sound) {
+      persist_write_bool(PERSIST_KEY_SOUND, sound);
+    }
+    s_sound = sound;
   }
   if ((t = dict_find(iter, MESSAGE_KEY_Gps))) {
     strncpy(s_gps, t->value->cstring, sizeof(s_gps) - 1);
@@ -925,6 +1104,7 @@ static void prv_window_unload(Window *window) {
 
 static void prv_init(void) {
   s_vi = strncmp(i18n_get_system_locale(), "vi", 2) == 0;
+  s_sound = !persist_exists(PERSIST_KEY_SOUND) || persist_read_bool(PERSIST_KEY_SOUND);
   const bool automatic = !persist_exists(PERSIST_KEY_AUTO) || persist_read_bool(PERSIST_KEY_AUTO);
   if (!automatic && persist_exists(PERSIST_KEY_LIGHT)) {
     s_light = persist_read_bool(PERSIST_KEY_LIGHT);  // fixed Light or Dark on the phone
@@ -946,9 +1126,9 @@ static void prv_init(void) {
   app_message_register_outbox_sent(prv_outbox_sent);
   app_message_register_outbox_failed(prv_outbox_failed);
   // Worst case: a step with a 90-byte Vietnamese instruction, Lang "vi" and every
-  // other key as int32, SpeedLimit + AlertKind/AlertDistM included (alpha: 242 bytes).
+  // other key as int32, SpeedLimit + AlertKind/AlertDistM + Sound included (274 bytes).
   // State/Gps and Ended messages are smaller.
-  const uint32_t inbox = dict_calc_buffer_size(16, 4, 4, 4, 91, 4, 4, 4, 4, 3, 4, 4, 4, 4, 4, 4, 4);
+  const uint32_t inbox = dict_calc_buffer_size(17, 4, 4, 4, 91, 4, 4, 4, 4, 3, 4, 4, 4, 4, 4, 4, 4, 4);
   app_message_open(inbox, dict_calc_buffer_size(1, 1));
   connection_service_subscribe((ConnectionHandlers){ .pebble_app_connection_handler = prv_app_connection });
   s_bt_down_ms = connection_service_peek_pebble_app_connection() ? 0 : prv_now_ms();
@@ -960,7 +1140,11 @@ static void prv_deinit(void) {
   if (s_poll_timer) app_timer_cancel(s_poll_timer);
   if (s_second_timer) app_timer_cancel(s_second_timer);
   if (s_switch_timer) app_timer_cancel(s_switch_timer);
+  if (s_flash_timer) app_timer_cancel(s_flash_timer);
   if (s_buzz_timer) app_timer_cancel(s_buzz_timer);
+#ifdef PBL_RGB_BACKLIGHT
+  if (s_backlight_tint != 0) light_set_system_color();
+#endif
   connection_service_unsubscribe();
   window_destroy(s_window);
 }

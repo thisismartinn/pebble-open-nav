@@ -1,0 +1,56 @@
+# Builds navwatch.pbw across all 7 Pebble platforms and verifies the JS bridge,
+# plugin manifest, camera dataset schema, and mock server on ubuntu-latest.
+name: Build Pebble watchapp
+on:
+  workflow_dispatch:
+  push:
+    paths: ["navwatch/**", "tools/camera-dataset/**", ".github/workflows/build-watch.yml"]
+  pull_request:
+    paths: ["navwatch/**", "tools/camera-dataset/**", ".github/workflows/build-watch.yml"]
+jobs:
+  pbw:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install pebble-tool & Pebble SDK 4.44
+        env:
+          NO_ANALYTICS: "1"
+        run: |
+          python3 -m pip install --upgrade uv
+          uv tool install pebble-tool
+          export PATH="$HOME/.local/bin:$PATH"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          pebble sdk install 4.44
+      - name: Check JavaScript, mock server, and camera dataset schema
+        run: |
+          node --check navwatch/src/pkjs/index.js navwatch/src/plugin/index.js
+          python3 -m py_compile navwatch/mock_server.py
+          python3 tools/camera-dataset/build_camera_dataset.py --self-test
+      - name: Build and verify navwatch.pbw
+        working-directory: navwatch
+        run: |
+          pebble clean && pebble build
+          unzip -l build/navwatch.pbw
+          python3 -c '
+          import json, zipfile
+          with zipfile.ZipFile("build/navwatch.pbw") as z:
+              names = set(z.namelist())
+              assert "src/plugin/index.js" in names, "missing plugin script"
+              assert "pebble-js-app.js" in names, "missing pkjs"
+              for plat in ("aplite", "basalt", "chalk", "diorite", "emery", "flint", "gabbro"):
+                  assert f"{plat}/pebble-app.bin" in names, f"missing {plat}"
+              info = json.loads(z.read("appinfo.json"))
+              assert info.get("manifestVersion") == 2, info
+              assert "LocalNetwork" in (info.get("usesPermissions") or []), info
+          print("PBW verification OK")
+          '
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PebbleOpenNav-pbw
+          path: navwatch/build/navwatch.pbw

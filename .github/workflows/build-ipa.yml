@@ -41,6 +41,11 @@ jobs:
           xcodebuild -version
           echo "iOS SDK: $(xcrun --sdk iphoneos --show-sdk-version)"
       - run: brew install xcodegen
+      - name: Typecheck & run navsim --alpha
+        run: |
+          bash navapp/scripts/typecheck.sh
+          swiftc -O navapp/Sources/Core/*.swift navapp/Tools/navsim/main.swift -o /tmp/navsim
+          /tmp/navsim --alpha
       - run: navapp/scripts/build-ipa.sh
       - uses: actions/upload-artifact@v4
         with:

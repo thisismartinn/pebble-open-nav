@@ -1,8 +1,11 @@
 // Runs inside the Pebble phone app. Each Tick from the watch fetches the
 // current step from the navigation app's local server on this phone (PROTOCOL.md).
 var STEP_URL = 'http://127.0.0.1:8765/step';
-var VERSION = '0.7.0';  // package.json "version", less a .0 patch number; the nav app shows it
+var WS_URL = 'ws://127.0.0.1:8765/ws';
+var VERSION = '0.8';  // sent to navapp for version display & protocol diagnostics
 var REQUEST_TIMEOUT_MS = 2500;
+var WS_TICK_TIMEOUT_MS = 1500;
+var WS_RETRY_MIN_MS = 5000;
 var GPS_PROBE_MS = 15000;  // start-screen GPS line: at most this often
 var INSTRUCTION_MAX_BYTES = 90;  // the watch's inbox is sized for this
 
@@ -19,6 +22,7 @@ var navLang = null;
 // Watch theme from the nav app: 1 light, 0 dark (null until it answers).
 var navTheme = null;
 var navThemeAuto = null;  // 1 when the phone's Watch Display setting is Automatic
+var navSound = null;  // 1 when watch speaker chimes are enabled, 0 when muted
 
 function fallbackLang() {
   var code = '';
@@ -45,6 +49,37 @@ function T(key, values) {
   return text;
 }
 
+// Single-slot coalescing queue so rapid WebSocket pushes never hit APP_MSG_BUSY
+// or drop the newest update while a Bluetooth transfer is in flight.
+var appMsgInFlight = false;
+var appMsgPending = null;
+var appMsgTimer = null;
+
+function flushAppMessage() {
+  if (appMsgInFlight || !appMsgPending) return;
+  var msg = appMsgPending;
+  appMsgPending = null;
+  appMsgInFlight = true;
+  clearTimeout(appMsgTimer);
+  appMsgTimer = setTimeout(function () {
+    appMsgInFlight = false;
+    flushAppMessage();
+  }, 3000);
+  Pebble.sendAppMessage(
+    msg,
+    function () {
+      clearTimeout(appMsgTimer);
+      appMsgInFlight = false;
+      flushAppMessage();
+    },
+    function () {
+      clearTimeout(appMsgTimer);
+      appMsgInFlight = false;
+      flushAppMessage();
+    }
+  );
+}
+
 // Once the nav app has told us the phone's language, every message carries it so
 // the watch's own texts match. Before that the watch keeps its own language.
 // poll: the nav app's suggested ms until the next Tick, from this reply only; without
@@ -53,8 +88,10 @@ function send(dict, poll) {
   if (navLang) dict.Lang = navLang;
   if (navTheme !== null) dict.Theme = navTheme;
   if (navThemeAuto !== null) dict.ThemeAuto = navThemeAuto;
+  if (navSound !== null) dict.Sound = navSound;
   if (poll > 0) dict.Poll = poll;
-  Pebble.sendAppMessage(dict);
+  appMsgPending = dict;
+  flushAppMessage();
 }
 
 // Set once a real step arrived this trip. State 3 after that keeps the step on the
@@ -140,6 +177,7 @@ function handleStep(s, receivedAt) {
   if (s.lang === 'vi' || s.lang === 'en') navLang = s.lang;
   if (s.theme === 'light' || s.theme === 'dark') navTheme = s.theme === 'light' ? 1 : 0;
   if (typeof s.themeAuto === 'boolean') navThemeAuto = s.themeAuto ? 1 : 0;
+  if (typeof s.sound === 'boolean') navSound = s.sound ? 1 : 0;
   var poll = Math.round(Number(s.poll));  // NaN when missing: no Poll
   if (s.ended) {
     hadStep = false;
@@ -237,7 +275,73 @@ function fetchStep() {
   xhr.send();
 }
 
-Pebble.addEventListener('ready', fetchStep);
+// Hybrid push transport for urgent events while PKJS is awake; iOS still relies on
+// the watch's Tick messages to wake a suspended Pebble app and fall back to HTTP.
+var ws = null;
+var wsLastAttemptAt = 0;
+var wsTickWatchdog = null;
+
+function clearWsWatchdog() {
+  if (wsTickWatchdog) {
+    clearTimeout(wsTickWatchdog);
+    wsTickWatchdog = null;
+  }
+}
+
+function connectWebSocket() {
+  if (typeof WebSocket === 'undefined') return;
+  if (ws && (ws.readyState === 0 || ws.readyState === 1)) return;
+  var now = Date.now();
+  if (now - wsLastAttemptAt < WS_RETRY_MIN_MS) return;
+  wsLastAttemptAt = now;
+  try {
+    var socket = new WebSocket(WS_URL + '?v=' + VERSION);
+    ws = socket;
+    socket.onmessage = function (ev) {
+      clearWsWatchdog();
+      var receivedAt = Date.now();
+      var step = null;
+      try { step = JSON.parse(ev.data); } catch (e) {}
+      if (step) handleStep(step, receivedAt);
+    };
+    socket.onerror = function () {
+      if (ws === socket) {
+        try { socket.close(); } catch (e) {}
+        ws = null;
+      }
+    };
+    socket.onclose = function () {
+      if (ws === socket) ws = null;
+    };
+  } catch (e) {
+    ws = null;
+  }
+}
+
+function onTick() {
+  if (ws && ws.readyState === 1) {
+    try {
+      clearWsWatchdog();
+      wsTickWatchdog = setTimeout(function () {
+        wsTickWatchdog = null;
+        fetchStep();
+      }, WS_TICK_TIMEOUT_MS);
+      ws.send(JSON.stringify({ type: 'tick', v: VERSION }));
+      return;
+    } catch (e) {
+      clearWsWatchdog();
+      try { ws.close(); } catch (_) {}
+      ws = null;
+    }
+  }
+  connectWebSocket();
+  fetchStep();
+}
+
+Pebble.addEventListener('ready', function () {
+  connectWebSocket();
+  fetchStep();
+});
 Pebble.addEventListener('appmessage', function (e) {
-  if (e.payload.Tick) fetchStep();
+  if (e.payload && e.payload.Tick) onTick();
 });

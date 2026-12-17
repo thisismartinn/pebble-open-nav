@@ -13,8 +13,9 @@ pebble install --phone <ip>           # install to a paired phone
 After changing `messageKeys` in `package.json`, run `pebble clean` before `pebble build`;
 the build doesn't regenerate the keys otherwise.
 
-The build writes `build/navwatch.pbw`. To install it on a watch, open that file with the
-Pebble iPhone app (from Files or AirDrop); the iPhone app no longer bundles it.
+The build writes `build/navwatch.pbw` (also built automatically in CI via GitHub Actions).
+To install it on a watch, open that file with the Pebble app (from Files, AirDrop, or a
+release asset); the iPhone app no longer bundles it.
 
 The turn icons are bitmaps made from `../design/icons/icons-48x56.svg` (Time 2, Round 2) and
 `icons-44x52.svg` (the other watches, 1 bit on black and white). After changing a board, run
@@ -24,9 +25,11 @@ this from the repository root (needs numpy and Pillow):
 python3 navwatch/tools/build_icons.py
 ```
 
-`VERSION` in `src/pkjs/index.js` (now `0.5`) is sent as `&v=` with every `/step` request, so
-the iPhone app can tell when the watchapp is out of date. Bump it with `package.json`'s
-`version`.
+`VERSION` in `src/pkjs/index.js` (now `0.8`) is sent as `&v=` with every `/step` and `/ws`
+request, so the iPhone app can tell when the watchapp is out of date. Bump it alongside
+`package.json`'s `version`. `package.json` uses Pebble `manifestVersion: 2` (`LocalNetwork`
+permission for `127.0.0.1`) and bundles `src/plugin/index.js` for Pebble Mobile App 2.0+
+status queries (`navigation/status`).
 
 ## Emulator with the mock server
 
@@ -45,20 +48,21 @@ curl 127.0.0.1:8765/resume
 
 ## Target platforms
 
-`targetPlatforms` in `package.json` controls which watches you build for. The
-modern Pebble hardware is **emery** (Pebble Time 2), **gabbro** (Pebble Round
-2), and **flint** (Pebble 2 Duo); the original Pebble platforms (aplite,
-basalt, chalk, diorite) are included by default for backwards compatibility.
+`targetPlatforms` in `package.json` controls which watches you build for. The modern Pebble
+hardware is **emery** (Pebble Time 2: speaker chimes + RGB backlight tint), **gabbro**
+(Pebble Round 2), and **flint** (Pebble 2 Duo: speaker chimes); the original Pebble
+platforms (`aplite`, `basalt`, `chalk`, `diorite`) remain supported.
 
 ## Project layout
 
 ```
 src/c/           C source for the watchapp
-src/pkjs/        PebbleKit JS (phone-side) source, if any
+src/pkjs/        PebbleKit JS (phone-side WebSocket + HTTP bridge)
+src/plugin/      Pebble Mobile App 2.0+ plugin exposing navigation/status & ping
 worker_src/c/    Background worker source, if any
 resources/       Images, fonts, and other bundled resources
 tools/           build_icons.py: the 20 turn icons in resources/images/icons, from ../design/icons
-package.json     Project metadata (UUID, platforms, resources, message keys)
+package.json     Project metadata (UUID, Manifest v2 permissions, platforms, resources, message keys)
 wscript          Build rules — usually no need to edit
 ```
 

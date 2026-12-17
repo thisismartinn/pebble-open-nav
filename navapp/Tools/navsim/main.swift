@@ -251,89 +251,55 @@ if showIcons {
 }
 
 if alphaCheck {
-    // Alpha-feature self-check (branch alpha-feature): G Navigation's 64
-    // maneuver icon names, speed-limit segment parsing, and alert policy.
-    // No network: `navsim --alpha` exits 0 only if every check passes.
+    // Alpha-feature + core self-check (`navsim --alpha`): no network required.
+    // Exits 0 only if every check passes.
     var failures = 0
     func check(_ ok: Bool, _ label: String) {
         print("\(ok ? "ok  " : "FAIL") \(label)")
         if !ok { failures += 1 }
     }
-    let gnavNames = """
-    depart destination destination_left destination_right destination_straight fork_left fork_right \
-    keep_left keep_right merge merge_left merge_right name_change off_ramp_keep_left off_ramp_keep_right \
-    off_ramp_normal_left off_ramp_normal_right off_ramp_sharp_left off_ramp_sharp_right \
-    off_ramp_slight_left off_ramp_slight_right off_ramp_u_turn_left off_ramp_u_turn_right \
-    on_ramp_keep_left on_ramp_keep_right on_ramp_normal_left on_ramp_normal_right on_ramp_sharp_left \
-    on_ramp_sharp_right on_ramp_slight_left on_ramp_slight_right on_ramp_u_turn_left on_ramp_u_turn_right \
-    roundabout_enter_and_exit_ccw roundabout_enter_and_exit_ccw_normal_left \
-    roundabout_enter_and_exit_ccw_normal_right roundabout_enter_and_exit_ccw_sharp_left \
-    roundabout_enter_and_exit_ccw_sharp_right roundabout_enter_and_exit_ccw_slight_left \
-    roundabout_enter_and_exit_ccw_slight_right roundabout_enter_and_exit_ccw_straight \
-    roundabout_enter_and_exit_ccw_u_turn roundabout_enter_and_exit_cw \
-    roundabout_enter_and_exit_cw_normal_left roundabout_enter_and_exit_cw_normal_right \
-    roundabout_enter_and_exit_cw_sharp_left roundabout_enter_and_exit_cw_sharp_right \
-    roundabout_enter_and_exit_cw_slight_left roundabout_enter_and_exit_cw_slight_right \
-    roundabout_enter_and_exit_cw_straight roundabout_enter_and_exit_cw_u_turn \
-    roundabout_enter_ccw roundabout_enter_cw roundabout_exit_ccw roundabout_exit_cw straight \
-    turn_normal_left turn_normal_right turn_sharp_left turn_sharp_right turn_slight_left \
-    turn_slight_right u_turn_left u_turn_right
-    """.split(separator: " ").map(String.init)
-    check(gnavNames.count == 64, "GNav icon list has 64 names (got \(gnavNames.count))")
-    let mapped = gnavNames.map { GNavManeuverMap.watchManeuver(gnavIconName: $0) }
-    check(mapped.allSatisfy { $0 != .none }, "every GNav name maps to a real watch icon")
-    func expect(_ name: String, _ want: WatchManeuver) {
-        let got = GNavManeuverMap.watchManeuver(gnavIconName: name)
-        check(got == want, "\(name) -> \(got) (want \(want))")
-    }
-    expect("depart", .straight)
-    expect("destination_right", .arrive)
-    expect("name_change", .straight)
-    expect("turn_sharp_left", .sharpLeft)
-    expect("turn_slight_right", .slightRight)
-    expect("turn_normal_left", .left)
-    expect("u_turn_right", .uturnRight)
-    expect("fork_left", .keepLeft)
-    expect("keep_right", .keepRight)
-    expect("merge_left", .mergeLeft)
-    expect("merge", .straight)
-    expect("on_ramp_u_turn_left", .uturnLeft)
-    expect("off_ramp_keep_right", .rampRight)
-    expect("on_ramp_slight_left", .rampLeft)
-    expect("roundabout_enter_and_exit_ccw_normal_left", .roundaboutLeft)
-    expect("roundabout_enter_and_exit_cw_straight", .roundaboutStraight)
-    expect("roundabout_enter_and_exit_ccw_u_turn", .roundaboutUturn)
-    expect("roundabout_enter_cw", .roundaboutRight)
-    expect("roundabout_enter_ccw", .roundaboutLeft)
 
-    let trace = Data(#"{"edges":[{"speed_limit":60,"length":0.5},{"length":0.25},{"speed_limit":30,"length":1.5}]}"#.utf8)
-    let segments = (try? SpeedLimitSegment.parse(traceAttributes: trace)) ?? []
-    check(segments == [SpeedLimitSegment(startM: 0, endM: 500, limitKmh: 60),
-                       SpeedLimitSegment(startM: 500, endM: 750, limitKmh: 0),
-                       SpeedLimitSegment(startM: 750, endM: 2250, limitKmh: 30)],
-          "trace_attributes edges -> cumulative segments \(segments)")
+    // 1. Speed-limit parsing: adjacent edges merge, 255 unlimited sentinel ignored,
+    //    begin_shape_index / end_shape_index align onto route.cumulative.
+    let trace = Data(#"""
+    {"edges":[
+      {"speed_limit":60,"length":0.3,"begin_shape_index":0,"end_shape_index":1},
+      {"speed_limit":60,"length":0.8,"begin_shape_index":1,"end_shape_index":2},
+      {"speed_limit":255,"length":0.25},
+      {"speed_limit":30,"length":1.5}
+    ]}
+    """#.utf8)
+    let cum = [0.0, 310.0, 1110.0]
+    let segments = (try? SpeedLimitSegment.parse(traceAttributes: trace, cumulative: cum)) ?? []
+    check(segments == [SpeedLimitSegment(startM: 0, endM: 1110, limitKmh: 60),
+                       SpeedLimitSegment(startM: 1110, endM: 1360, limitKmh: 0),
+                       SpeedLimitSegment(startM: 1360, endM: 2860, limitKmh: 30)],
+          "trace_attributes merges adjacent limits, filters 255, and aligns shape indices: \(segments)")
     check(segments.speedLimit(atAlongM: 0) == 60, "limit at 0 m is 60")
-    check(segments.speedLimit(atAlongM: 600) == 0, "limit at 600 m is unknown (0)")
-    check(segments.speedLimit(atAlongM: 1000) == 30, "limit at 1000 m is 30")
+    check(segments.speedLimit(atAlongM: 1200) == 0, "limit at 1200 m (255 sentinel) is unknown (0)")
+    check(segments.speedLimit(atAlongM: 1500) == 30, "limit at 1500 m is 30")
     check(segments.speedLimit(atAlongM: 99999) == 30, "limit past the end is the last segment's")
+    check(abs(segments.segmentLengthM(atAlongM: 900) - 1110) < 0.01,
+          "merged zone length at 900 m is 1110 m (>= longSegmentMinM)")
+    check(segments.segmentRemainingM(atAlongM: 900) == 210, "segment remaining at 900 m is 210 m")
 
+    // 2. SpeedAlert defaults (+5 km/h buffer) and states.
+    check(SpeedAlert.defaultMarginKmh == 5, "default speeding margin is +5 km/h")
     check(SpeedAlert.state(speedKmh: 50, limitKmh: 50) == .ok, "50 in a 50 is ok")
     check(SpeedAlert.state(speedKmh: 51, limitKmh: 50) == .speeding, "51 in a 50 (margin 0) is speeding")
     check(SpeedAlert.state(speedKmh: 53, limitKmh: 50, marginKmh: 5) == .overLimit, "53 in a 50 (margin 5) is overLimit")
     check(SpeedAlert.state(speedKmh: 56, limitKmh: 50, marginKmh: 5) == .speeding, "56 in a 50 (margin 5) is speeding")
     check(SpeedAlert.state(speedKmh: 90, limitKmh: 0) == .unknown, "no limit is unknown")
 
+    // 3. CameraAlert distances & due checks.
     check(CameraAlert.alertDistanceM(speedKmh: 30) == 150, "camera Auto distance at 30 km/h clamps to 150 m")
     check(abs(CameraAlert.alertDistanceM(speedKmh: 60) - 250) < 0.01, "camera Auto distance at 60 km/h is 250 m")
     check(CameraAlert.alertDistanceM(speedKmh: 200) == 500, "camera Auto distance at 200 km/h clamps to 500 m")
-    check(CameraAlert.isDue(distanceM: 200, speedKmh: 60, speeding: false), "camera due at 200 m / 60 km/h")
-    check(!CameraAlert.isDue(distanceM: 400, speedKmh: 60, speeding: false), "camera not due at 400 m / 60 km/h")
-    check(!CameraAlert.isDue(distanceM: -1, speedKmh: 60, speeding: true), "passed camera is not due")
+    check(CameraAlert.isDue(distanceM: 200, speedKmh: 60), "camera due at 200 m / 60 km/h")
+    check(!CameraAlert.isDue(distanceM: 400, speedKmh: 60), "camera not due at 400 m / 60 km/h")
+    check(!CameraAlert.isDue(distanceM: -1, speedKmh: 60), "passed camera is not due")
 
-    check(segments.segmentRemainingM(atAlongM: 100) == 400, "segment remaining at 100 m is 400 m")
-    check(segments.segmentRemainingM(atAlongM: 800) == 1450, "segment remaining at 800 m is 1450 m")
-
-    // Sustained speeding: flash only after 10 s continuous over (margin 0, limit 50).
+    // 4. Sustained speeding tracker.
     func at(_ s: Double) -> Date { Date(timeIntervalSince1970: s) }
     var tracker = SustainedSpeedingTracker()
     var flashing = false
@@ -341,30 +307,44 @@ if alphaCheck {
     check(!flashing, "sustained: not flashing at 9 s over")
     flashing = tracker.update(speedKmh: 60, limitKmh: 50, at: at(10))
     check(flashing, "sustained: flashing at 10 s over")
-    // A 1 s dip under the limit pauses but does not reset.
     _ = tracker.update(speedKmh: 45, limitKmh: 50, at: at(11))
     flashing = tracker.update(speedKmh: 60, limitKmh: 50, at: at(12))
     check(flashing, "sustained: 1 s dip tolerated, still flashing")
-    // A long dip re-arms: underspeed for >2 s clears, then a fresh 10 s is needed.
     _ = tracker.update(speedKmh: 45, limitKmh: 50, at: at(13))
     _ = tracker.update(speedKmh: 45, limitKmh: 50, at: at(16))
     flashing = tracker.update(speedKmh: 60, limitKmh: 50, at: at(17))
     check(!flashing, "sustained: long dip re-arms, not flashing on return")
-    // Short segments (required 0) flash immediately.
     var instant = SustainedSpeedingTracker(requiredSeconds: 0)
     check(instant.update(speedKmh: 60, limitKmh: 50, at: at(20)), "sustained: required 0 flashes on first over sample")
     check(!instant.update(speedKmh: 60, limitKmh: 0, at: at(21)), "sustained: unknown limit never flashes")
 
-    // Camera dataset spike: decode the file schema and match pins onto a route.
+    // 5. Camera dataset decoding (defensive unknown kind -> .other) & directional matching.
     let datasetJSON = Data(#"""
     {"generated":"2026-12-15T00:00:00+00:00","bbox":[20.9,105.6,21.25,106.1],
      "source":"OpenStreetMap via Overpass API (ODbL)","cameras":[
       {"id":"osm:node:1","lat":21.0,"lon":105.805,"kind":"speed","dir_deg":90,"source":"osm"},
-      {"id":"osm:node:2","lat":21.001,"lon":105.805,"kind":"speed","dir_deg":90,"source":"osm"},
+      {"id":"osm:node:2","lat":21.001,"lon":105.805,"kind":"future_unknown_kind","dir_deg":90,"source":"osm"},
       {"id":"osm:node:3","lat":21.0,"lon":105.815,"kind":"redLightSpeed","dir_deg":270,"source":"osm"}]}
     """#.utf8)
     let dataset = try? JSONDecoder().decode(CameraDataset.self, from: datasetJSON)
-    check(dataset?.cameras.count == 3, "camera dataset decodes (3 pins)")
+    check(dataset?.cameras.count == 3 && dataset?.cameras[1].kind == .other,
+          "camera dataset decodes unknown kind defensively as .other")
+    // Divided-road check: pin sits closer to westbound segment (y=+0.00015), eastbound segment matches dir_deg=90.
+    let dualRoad = Route(
+        shape: [
+            Coordinate(lat: 21.00015, lon: 105.82),
+            Coordinate(lat: 21.00015, lon: 105.80),
+            Coordinate(lat: 21.00000, lon: 105.80),
+            Coordinate(lat: 21.00000, lon: 105.82),
+        ],
+        maneuvers: [],
+        totalTime: 300,
+        cameraPins: [CameraPin(id: "dual:east", lat: 21.00012, lon: 105.81, kind: .speed, dirDeg: 90, source: "test")]
+    )
+    let dualMatched = dualRoad.cameraPins.alerts(on: dualRoad)
+    check(dualMatched.count == 1 && dualMatched[0].alongM > 2500,
+          "camera direction filter picks matching carriageway despite closer opposite segment")
+
     let eastRoute = Route(shape: [Coordinate(lat: 21, lon: 105.80), Coordinate(lat: 21, lon: 105.81),
                                   Coordinate(lat: 21, lon: 105.82)],
                           maneuvers: [], totalTime: 300)
@@ -374,6 +354,45 @@ if alphaCheck {
     check(abs((matched.first?.alongM ?? -1) - 520) < 5,
           "camera along-route distance ≈520 m (got \(matched.first?.alongM ?? -1))")
     check((matched.first?.distanceFromRouteM ?? 99) < 1, "camera on the route line (<1 m off)")
+
+    // 6. Guidance holding clears alerts; WatchStep poll slows stationary camera alerts; WatchContext carries sound.
+    let baseStep = GuidanceUpdate(
+        maneuver: ValhallaManeuver(type: 1, instruction: "Go", verbalTransitionAlertInstruction: nil,
+                                   streetNames: nil, beginStreetNames: nil, roundaboutExitCount: nil,
+                                   beginShapeIndex: 0, endShapeIndex: 1, length: 1.0, time: 60),
+        icon: .straight, maneuverIndex: 1, distanceToManeuver: 500, cornerIndex: 1, distanceToCorner: 500,
+        remainingDistance: 1000, remainingTime: 90, distanceFromRoute: 2, along: 100,
+        speed: 0, speedLimitKmh: 0, alertKind: 1, alertDistM: 200,
+        fixTime: at(100), arrived: false, needsReroute: false, held: false
+    )
+    let heldStep = baseStep.holding(at: at(105), distanceFromRoute: 60, needsReroute: true)
+    check(heldStep.speedLimitKmh == 0 && heldStep.alertKind == 0 && heldStep.alertDistM == 0,
+          "GuidanceUpdate.holding clears stale speed limit and camera alerts")
+    check(WatchStep.poll(baseStep) == 3000, "stationary camera-only step polls at 3000 ms")
+    let ctxFields = WatchContext(vietnamese: true, light: false, automaticTheme: true, sound: false).fields
+    check((ctxFields["sound"] as? Bool) == false, "WatchContext.fields carries sound preference")
+
+    // 7. Polyline encode/decode round-trip, fewestTurns rush-hour guard, and valhallaText trimming.
+    let coords = [Coordinate(lat: 21.028511, lon: 105.804817), Coordinate(lat: 21.031245, lon: 105.819123)]
+    let reDecoded = Polyline.decode(Polyline.encode(coords))
+    check(reDecoded.count == 2 && abs(reDecoded[0].lat - coords[0].lat) < 1e-5 && abs(reDecoded[1].lon - coords[1].lon) < 1e-5,
+          "Polyline.encode round-trips through Polyline.decode")
+    let detourRef = Route(shape: coords, maneuvers: [
+        ValhallaManeuver(type: 10, instruction: "L1", verbalTransitionAlertInstruction: nil, streetNames: nil, beginStreetNames: nil, roundaboutExitCount: nil, beginShapeIndex: 0, endShapeIndex: 1, length: 1, time: 60),
+        ValhallaManeuver(type: 15, instruction: "R1", verbalTransitionAlertInstruction: nil, streetNames: nil, beginStreetNames: nil, roundaboutExitCount: nil, beginShapeIndex: 0, endShapeIndex: 1, length: 1, time: 60),
+        ValhallaManeuver(type: 10, instruction: "L2", verbalTransitionAlertInstruction: nil, streetNames: nil, beginStreetNames: nil, roundaboutExitCount: nil, beginShapeIndex: 0, endShapeIndex: 1, length: 1, time: 60),
+    ], totalTime: 240)
+    let suspiciouslyFastAlt = Route(shape: coords, maneuvers: [], totalTime: 180)
+    check(OpenMapServices.fewestTurns(detourRef, among: [suspiciouslyFastAlt]).totalTime == 240,
+          "fewestTurns ignores faster alternatives when reference likely avoided a time-restricted road")
+    let verboseM = ValhallaManeuver(
+        type: 6, instruction: "Turn right onto Kim Ma to stay in Ba Dinh. Continue onto Lieu Giai.",
+        verbalTransitionAlertInstruction: "Turn right onto Kim Ma to stay in Ba Dinh.",
+        streetNames: nil, beginStreetNames: nil, roundaboutExitCount: nil,
+        beginShapeIndex: 0, endShapeIndex: 1, length: 0.5, time: 30
+    )
+    check(InstructionText.valhallaText(verboseM) == "Turn right onto Kim Ma",
+          "valhallaText drops trailing 'to stay in...' clause")
 
     print(failures == 0 ? "alpha-check OK" : "alpha-check FAILED (\(failures))")
     exit(failures == 0 ? 0 : 1)

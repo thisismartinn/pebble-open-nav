@@ -51,9 +51,18 @@ public enum OpenMapServices {
     }
 
     /// `best`, or among `others` taking at most 5% longer, the one with the fewest turns
-    /// (then the quickest).
-    static func fewestTurns(_ best: Route, among others: [Route]) -> Route {
-        let candidates = [best] + others.filter { $0.totalTime <= best.totalTime * 1.05 }
+    /// (then the quickest). `others` comes from a request without `date_time` (Valhalla
+    /// can't return alternates with a departure time), so if an alternative is significantly
+    /// faster than `best` (`best.totalTime > fastestAlt * 1.05`), `best` likely detoured
+    /// around a rush-hour ban — keep `best` and ignore `others` in that case. Also reject
+    /// any individual alternative faster than `best * 0.98`, which may use a banned road.
+    public static func fewestTurns(_ best: Route, among others: [Route]) -> Route {
+        if let fastestAlt = others.map(\.totalTime).min(), best.totalTime > fastestAlt * 1.05 {
+            return best
+        }
+        let candidates = [best] + others.filter {
+            $0.totalTime >= best.totalTime * 0.98 && $0.totalTime <= best.totalTime * 1.05
+        }
         return candidates.min { ($0.turns, $0.totalTime) < ($1.turns, $1.totalTime) } ?? best
     }
 

@@ -13,7 +13,7 @@ public final class TripLog: @unchecked Sendable {
     /// `to_maneuver` and `maneuver_index` are the step shown; `to_corner` is the distance to
     /// the next maneuver actually ahead (for a roundabout, to its exit). A guidance row's
     /// detail is "held" when the fix couldn't be placed on the route.
-    static let header = "time,event,lat,lon,accuracy,speed,course,along,to_maneuver,maneuver_index,from_route,reroute,detail,to_corner,speed_accuracy,course_accuracy"
+    static let header = "time,event,lat,lon,accuracy,speed,course,along,to_maneuver,maneuver_index,from_route,reroute,detail,to_corner,speed_accuracy,course_accuracy,speed_limit,alert_dist"
 
     public let url: URL
     private let queue = DispatchQueue(label: "TripLog")
@@ -52,7 +52,9 @@ public final class TripLog: @unchecked Sendable {
         let columns = ["", "", "", Self.number(u.speed), "", Self.number(u.along), Self.number(u.distanceToManeuver),
                        String(u.maneuverIndex), Self.number(u.distanceFromRoute), u.needsReroute ? "1" : "0"]
         row(u.fixTime, "guidance", columns, u.arrived ? "arrived" : u.held ? "held" : "",
-            extra: [Self.number(u.distanceToCorner)])
+            extra: [Self.number(u.distanceToCorner), "", "",
+                    u.speedLimitKmh > 0 ? String(u.speedLimitKmh) : "",
+                    u.alertDistM > 0 ? String(u.alertDistM) : ""])
     }
 
     /// A payload handed to the step server, as JSON.
@@ -84,7 +86,7 @@ public final class TripLog: @unchecked Sendable {
     /// `extra`: the columns after `detail` (`to_corner` on), as far as there are any.
     private func row(_ time: Date, _ event: String, _ columns: [String], _ detail: String, extra: [String] = []) {
         let line = ([String(format: "%.3f", time.timeIntervalSince1970), event] + columns
-                    + [Self.quoted(detail)] + (extra + ["", "", ""]).prefix(3)).joined(separator: ",") + "\n"
+                    + [Self.quoted(detail)] + (extra + ["", "", "", "", ""]).prefix(5)).joined(separator: ",") + "\n"
         queue.async { try? self.handle?.write(contentsOf: Data(line.utf8)) }
     }
 

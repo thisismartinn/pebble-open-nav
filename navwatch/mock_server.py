@@ -31,6 +31,7 @@ Any request also takes these query switches:
                      top zone turns amber/flashes, status bar swaps minutes for
                      [camera] distance, as PROTOCOL.md §7)
   alertKind=<n>      alert kind (1 = camera; default 1 when alert= is given)
+  sound=0|1          enable/disable watch speaker chimes (default 1)
   maneuver=<code>    show this maneuver code on every step (0: the trip's own again);
   text=<text>        with maneuver=: and this instruction
 
@@ -115,7 +116,7 @@ TOTAL = _at
 state = {
     "start": time.time(), "offset": 0.0, "speed": SPEED, "mode": "trip",  # trip | idle | stopped
     "fault": None,  # None | "pause" | "error"
-    "lang": "vi", "theme": "dark", "themeAuto": True,
+    "lang": "vi", "theme": "dark", "themeAuto": True, "sound": True,
     "generation": 1,  # the trip's first route generation; each /start moves past the last trip's
     "corner_since": {},  # (generation, corner index) -> when it became the corner being taken
     "shown": {},  # generation -> the shown index, which never goes back
@@ -206,12 +207,13 @@ def route_step(piece, generation, along, fix_time, off_route):
     if state["alert_kind"] > 0 and state["alert_dist"] > 0:
         body["alertKind"] = state["alert_kind"]
         body["alertDistM"] = state["alert_dist"]
-        body["poll"] = 1000  # alert active: keep its distance fresh, as the app does
+        body["poll"] = 3000 if speed == 0 else 1000  # alert active: slower when stopped
     return body
 
 
 def current_step():
-    common = {"lang": state["lang"], "theme": state["theme"], "themeAuto": state["themeAuto"]}
+    common = {"lang": state["lang"], "theme": state["theme"],
+              "themeAuto": state["themeAuto"], "sound": state["sound"]}
     if state["mode"] == "idle":
         return {**common, "poll": 3000, "active": False}
     if state["mode"] == "stopped":
@@ -254,6 +256,8 @@ class Handler(BaseHTTPRequestHandler):
             state.update(theme=query["theme"], themeAuto=False)
         if query.get("lang") in ("vi", "en"):
             state["lang"] = query["lang"]
+        if "sound" in query:
+            state["sound"] = query["sound"] not in ("0", "false", "off")
         if "speed" in query:
             # Carry on from where the rider is now.
             now = time.time()

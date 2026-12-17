@@ -60,9 +60,28 @@ public enum InstructionText {
 
     /// Valhalla's own text, for maneuvers we have no phrase for. The spoken alert is
     /// the shorter one: it leaves out the "Continue on …" that may follow the turn.
-    static func valhallaText(_ m: ValhallaManeuver) -> String {
+    /// Drop trailing clauses ("to stay on…", "Continue on…") and trim at word boundaries
+    /// so watch text stays crisp.
+    public static func valhallaText(_ m: ValhallaManeuver, maxBytes: Int = 90) -> String {
         var text = (m.verbalTransitionAlertInstruction ?? m.instruction).trimmingCharacters(in: .whitespaces)
         if text.hasSuffix(".") { text.removeLast() }
+        for pattern in [
+            "\\s+to stay (?:on|in)\\b.*$",
+            "\\s+để tiếp tục\\b.*$",
+            "\\s+rồi đi thẳng\\b.*$",
+            "\\.\\s*(?:Continue|Keep|Tiếp tục)\\b.*$",
+        ] {
+            text = text.replacingOccurrences(of: pattern, with: "", options: [.regularExpression, .caseInsensitive])
+        }
+        text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if text.hasSuffix(".") { text.removeLast() }
+        if text.utf8.count > maxBytes {
+            while text.utf8.count > maxBytes { text.removeLast() }
+            if let space = text.lastIndex(of: " "), text.distance(from: text.startIndex, to: space) > text.count / 2 {
+                text = String(text[..<space])
+            }
+            text = text.trimmingCharacters(in: CharacterSet(charactersIn: " .,;:-"))
+        }
         return text
     }
 

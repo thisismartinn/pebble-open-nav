@@ -41,21 +41,26 @@ phone on the handlebars. It works by car, bicycle or on foot too.
 
 ### Alpha-feature branch (`alpha-feature`, not on `main`)
 
-Experimental additions from a G Navigation feature study — see `docs/UX-REVIEW.md` and
-`docs/ALPHA-FEATURE-FEASIBILITY.md`. Nothing below adds a screen, a colour, or a tap target:
-each state only swaps what is already on screen, only while it lasts.
+Watch-first upgrades designed around keeping the phone pocketed — see `docs/UX-REVIEW.md`,
+`docs/ALPHA-FEATURE-FEASIBILITY.md`, and `docs/ALPHA-REVIEW-AND-PLAN.md`:
 
-- **Speeding caption:** speed limits along the route come from Valhalla `/trace_attributes`.
-  After **10 s continuously over the limit** on a long stretch (immediately on short ones),
-  the watch buzzes three short times once and the bottom caption swaps to
-  `▲ 54 km/h` / `Limit 50` (Vietnamese: `Giới hạn 50`) until you slow down — the turn still
-  reads from the middle distance and icon, and the direction text returns when back under.
-- **Camera ahead:** when a mapped camera is inside its alert window (about 15 s ahead),
-  the top zone turns amber (flashing inverted on entry, then steady inverted, on
-  black-and-white watches) and the status bar swaps minutes for `[camera] 294m`, with a
-  double-short buzz on entry. Data comes from `tools/camera-dataset/` — only 8 mapped
-  cameras in greater Hanoi today, so coverage is honestly sparse; personal pins and
-  imports are the planned path. Matching is phone-side; the watch only displays.
+- **Speeding caption:** speed limits load asynchronously via Valhalla `/trace_attributes`
+  (`edge_walk` + merged zones) without blocking trip starts or reroutes. With a configurable
+  tolerance (default **+5 km/h**), sustained overspeed (10 s on long zones, immediate on short
+  ones) triggers a triple-short buzz + speaker chime and swaps the bottom caption to
+  `▲ 54 km/h` / `Limit 50` (VI: `Giới hạn 50`) — automatically yielding back to the street or
+  roundabout exit name within 70 m of a maneuver.
+- **Camera ahead:** when a mapped camera is inside its ~15 s alert window, the top zone turns
+  amber (`emery` also tints the night backlight amber, fading to red for speeding or link loss)
+  and swaps minutes for `[camera] 290m` (auto-hiding ETA on narrow screens when needed).
+- **Hands-free wrist hardware cues:** automatic backlight wake (`light_enable_interaction`) on
+  alerts across all 7 watches, RGB backlight tinting on **Pebble Time 2**, short synthesized
+  chimes on **Pebble Time 2** & **Pebble 2 Duo** (toggleable on phone), speed-aware approach
+  buzzes (50–150 m), and corner text after 3 s stopped in `ToCorner`.
+- **Two-tap companion:** remembers transport mode, speaker chimes, speed margin, and last 4
+  recent destinations, hides setup controls during navigation, and streams instant updates over
+  local WebSocket (`/ws`) while preserving Bluetooth `Tick` wakeups for iOS background resilience
+  and bundling a Pebble Mobile App 2.0+ plugin (`src/plugin/index.js`, Manifest v2).
 
 The screenshots below are real QEMU emulator captures (the mock server serving a
 54 km/h step in a 50 limit, then a camera 300 m ahead):
@@ -70,40 +75,42 @@ The screenshots below are real QEMU emulator captures (the mock server serving a
 ## How it works
 
 ```
- iPhone                                                                         Pebble
-┌───────────────────────────┐   127.0.0.1:8765   ┌──────────────────────┐  Bluetooth  ┌──────────┐
-│ PebbleOpenNav             │ ◀──── GET /step ── │ Pebble iPhone app    │ ◀── Tick ── │ watchapp │
-│ GPS · route · guidance    │ ── next step ────▶ │ (watchapp JavaScript)│ ── step ──▶ │          │
-└───────────────────────────┘                    └──────────────────────┘             └──────────┘
+ iPhone                                                                            Pebble
+┌───────────────────────────┐   127.0.0.1:8765      ┌─────────────────────────┐  BT  ┌──────────┐
+│ PebbleOpenNav             │ ◀─ WS /ws & /step ──  │ Pebble iPhone app       │ ◀── │ watchapp │
+│ GPS · route · guidance    │ ── next step / push ─▶ │ (PKJS + Plugin)         │ ──▶ │          │
+└───────────────────────────┘                       └─────────────────────────┘     └──────────┘
 ```
 
-PebbleOpenNav places each GPS fix on the route and serves the next step on a local server
-only the phone can reach. The watchapp's JavaScript, running inside the Pebble iPhone app,
-fetches it and passes it to the watch. Each answer sets when to ask next: every second near a
-turn, up to every 10 s on a long straight. Your coordinates never reach the watch. The full
-contract is in [PROTOCOL.md](PROTOCOL.md).
+PebbleOpenNav places each GPS fix on the route and serves the next step on a loopback server
+only the phone can reach (`http://127.0.0.1:8765`). The watchapp's JavaScript upgrades to a
+local WebSocket for instant pushes while awake and relies on the watch's adaptive `Tick`
+messages to wake iOS backgrounded JS cleanly via `/step`. Your coordinates never reach the
+watch. The full contract is in [PROTOCOL.md](PROTOCOL.md).
 
 ## Install
 
 You need an iPhone with iOS 17+, a Pebble paired with the Pebble app, and a Mac or PC to
 sideload with.
 
-1. Download the **PebbleOpenNav-ipa** artifact from the latest
-   [**Build iPhone app**](../../actions/workflows/build-ipa.yml) run, or build it yourself.
-2. Sideload it with [Sideloadly](https://sideloadly.io) or [AltStore](https://altstore.io).
+1. Download **PebbleOpenNav.ipa** and **navwatch.pbw** from the latest release or GitHub
+   Actions artifacts ([`build-ipa.yml`](.github/workflows/build-ipa.yml) &
+   [`build-watch.yml`](.github/workflows/build-watch.yml)).
+2. Sideload `PebbleOpenNav.ipa` with [Sideloadly](https://sideloadly.io) or [AltStore](https://altstore.io).
    Turn on **Settings → Privacy & Security → Developer Mode**. With a free Apple ID the app
    must be re-signed every 7 days.
 3. Allow location, with **Precise Location** on.
-4. Install the watchapp: open `navwatch/build/navwatch.pbw` with the Pebble app.
+4. Install `navwatch.pbw` by opening it with the Pebble app.
 5. Search for a place, tap **Go**, open **PebbleOpenNav** on the watch, and pocket the phone.
 
-Current versions on this branch: iPhone app **v0.6.1**, watchapp **v0.7.0** (alpha; `main`
+Current versions on this branch: iPhone app **v0.7.0**, watchapp **v0.8.0** (alpha; `main`
 is v0.5.1). Each app is released on its
 own; the footer asks for a watchapp update only when the iPhone app needs a newer one.
 
 ## Build it yourself
 
-**iPhone app:** pushing changes under `navapp/` builds an unsigned `.ipa` on GitHub Actions
+**iPhone app:** pushing changes under `navapp/` runs `navsim --alpha`, `typecheck.sh`, and
+builds an unsigned `.ipa` on GitHub Actions
 ([`build-ipa.yml`](.github/workflows/build-ipa.yml), Xcode 26). Locally, with Xcode 26 and
 XcodeGen:
 
@@ -111,7 +118,9 @@ XcodeGen:
 navapp/scripts/build-ipa.sh
 ```
 
-**Watchapp:** with the [Pebble SDK](https://developer.repebble.com):
+**Watchapp:** changes under `navwatch/` build `navwatch.pbw` automatically in
+[`build-watch.yml`](.github/workflows/build-watch.yml), or locally with the
+[Pebble SDK](https://developer.repebble.com) (`4.44`):
 
 ```bash
 cd navwatch && pebble build

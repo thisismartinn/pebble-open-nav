@@ -108,4 +108,14 @@
 "© OpenStreetMap contributors" = "© Những người đóng góp OpenStreetMap";
 "Routes: Valhalla" = "Đường đi: Valhalla";
 "House-number addresses: Photon" = "Địa chỉ số nhà: Photon";
+"Speed Limits & Cameras" = "Giới hạn tốc độ & Camera";
+"OpenStreetMap speed limits and cameras cover only part of the road network and never replace posted signs." = "Dữ liệu giới hạn tốc độ và camera từ OpenStreetMap chỉ bao phủ một phần mạng lưới đường và không thay thế biển báo thực tế.";
 "Done" = "Xong";
+
+/* Watch-first companion additions */
+"Recent" = "Gần đây";
+"Watch Chimes" = "Âm báo đồng hồ";
+"Speed Margin" = "Ngưỡng cảnh báo tốc độ";
+"Exact" = "Đúng giới hạn";
+"+5 km/h" = "+5 km/h";
+"+10 km/h" = "+10 km/h";

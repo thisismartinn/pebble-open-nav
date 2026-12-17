@@ -24,6 +24,19 @@ enum WatchTheme: String, CaseIterable, Identifiable {
     var id: String { rawValue }
 }
 
+/// Recent destination stored locally in UserDefaults (at most 4 entries).
+struct RecentDestination: Codable, Identifiable, Equatable {
+    var id: String { "\(name)|\(String(format: "%.4f", lat)),\(String(format: "%.4f", lon))" }
+    let name: String
+    let detail: String
+    let lat: Double
+    let lon: Double
+
+    var place: OpenMapServices.Place {
+        OpenMapServices.Place(name: name, detail: detail, coordinate: Coordinate(lat: lat, lon: lon))
+    }
+}
+
 @MainActor
 final class NavigationController: NSObject, ObservableObject {
     enum Phase: Equatable {
@@ -47,7 +60,12 @@ final class NavigationController: NSObject, ObservableObject {
     @Published var phase: Phase = .idle
     @Published var endNotice: EndNotice?
     @Published var errorMessage: String?
-    @Published var costing: OpenMapServices.Costing = .motorbike
+    @Published var costing: OpenMapServices.Costing =
+        OpenMapServices.Costing(rawValue: UserDefaults.standard.string(forKey: "costing") ?? "") ?? .motorbike {
+        didSet {
+            UserDefaults.standard.set(costing.rawValue, forKey: "costing")
+        }
+    }
     /// The app follows the phone's language (Vietnamese or English); directions
     /// from Valhalla and the texts sent to the watch use the same language.
     let vietnamese = Bundle.main.preferredLocalizations.first?.hasPrefix("vi") ?? false
@@ -68,6 +86,35 @@ final class NavigationController: NSObject, ObservableObject {
             republish()
         }
     }
+    @Published var watchSound: Bool =
+        UserDefaults.standard.object(forKey: "watchSound") as? Bool ?? true {
+        didSet {
+            UserDefaults.standard.set(watchSound, forKey: "watchSound")
+            republish()
+        }
+    }
+    @Published var speedMarginKmh: Int = {
+        if let stored = UserDefaults.standard.object(forKey: "speedMarginKmh") as? Int {
+            return stored
+        }
+        return SpeedAlert.defaultMarginKmh
+    }() {
+        didSet {
+            UserDefaults.standard.set(speedMarginKmh, forKey: "speedMarginKmh")
+            guidance?.speedMarginKmh = speedMarginKmh
+        }
+    }
+    @Published var recents: [RecentDestination] = {
+        guard let data = UserDefaults.standard.data(forKey: "recentDestinations"),
+              let decoded = try? JSONDecoder().decode([RecentDestination].self, from: data) else { return [] }
+        return decoded
+    }() {
+        didSet {
+            if let data = try? JSONEncoder().encode(recents) {
+                UserDefaults.standard.set(data, forKey: "recentDestinations")
+            }
+        }
+    }
     /// The watch link has been down for a few seconds; the footer says it's reconnecting.
     @Published var serverProblem = false
     private var serverProblemTask: Task<Void, Never>?
@@ -83,6 +130,8 @@ final class NavigationController: NSObject, ObservableObject {
     /// Identifies the current trip, so a route request from an earlier trip
     /// that finishes late is ignored.
     private var tripID: UUID?
+    /// Monotonically increases per `/route` fetch so overlapping reroutes cannot race.
+    private var routeRequestID = 0
     /// Goes up with every route or reroute accepted, across trips, so the watch's
     /// step ids never repeat.
     private var routeGeneration = 0
@@ -152,6 +201,7 @@ final class NavigationController: NSObject, ObservableObject {
         LiveActivityController.shared.begin(destinationName: place.name)
         shutdownTask?.cancel()
         shutdownTask = nil
+        recordRecent(place)
         destination = place
         destinationName = place.name
         route = nil
@@ -171,6 +221,19 @@ final class NavigationController: NSObject, ObservableObject {
         refreshAccuracy()
         // Route from a fresh fix: `location` may be minutes old if the app was in the background.
         if let fix = location, isUsable(fix, maxAge: 10) { routeFrom(fix) }
+    }
+
+    private func recordRecent(_ place: OpenMapServices.Place) {
+        let entry = RecentDestination(name: place.name, detail: place.detail,
+                                      lat: place.coordinate.lat, lon: place.coordinate.lon)
+        var updated = recents
+        updated.removeAll {
+            $0.id == entry.id ||
+                ($0.name == entry.name && Coordinate(lat: $0.lat, lon: $0.lon).distance(to: place.coordinate) < 200)
+        }
+        updated.insert(entry, at: 0)
+        if updated.count > 4 { updated = Array(updated.prefix(4)) }
+        recents = updated
     }
 
     /// Cancels a trip that is still finding its route.
@@ -199,19 +262,18 @@ final class NavigationController: NSObject, ObservableObject {
 
     private func fetchRoute(from fix: CLLocation, trip: UUID?) async {
         guard let trip, trip == tripID, let destination else { return }
+        routeRequestID += 1
+        let requestID = routeRequestID
         // Already moving: start the route the way the rider is going. Without it a reroute
         // can begin by sending them back the way they came.
         let heading = OpenMapServices.heading(course: fix.course, courseAccuracy: fix.courseAccuracy, speed: fix.speed)
         do {
             let from = Coordinate(lat: fix.coordinate.latitude, lon: fix.coordinate.longitude)
-            var route = try await OpenMapServices.route(from: from, to: destination.coordinate, costing: costing,
+            let tripCosting = costing
+            let route = try await OpenMapServices.route(from: from, to: destination.coordinate, costing: tripCosting,
                                                         language: vietnamese ? "vi-VN" : "en-US", heading: heading,
                                                         avoiding: avoiding)
-            guard trip == tripID else { return }  // trip ended or replaced meanwhile
-            // Alpha-feature: speed limits along the route, best-effort. A failure
-            // (offline, server limit) just keeps the watch's limit display off.
-            route.speedLimits = (try? await OpenMapServices.speedLimits(for: route, costing: costing)) ?? []
-            guard trip == tripID else { return }
+            guard trip == tripID, requestID == routeRequestID else { return }  // trip ended or a newer request superseded this
             // The same turns as before: keep the step ids, so the watch doesn't buzz for a route
             // that didn't change, and wait longer before the next try.
             let sameTurns = guidance != nil && self.route.map {
@@ -226,8 +288,9 @@ final class NavigationController: NSObject, ObservableObject {
             self.route = route
             let next = Guidance(route: route)
             next.speed = guidance?.speed ?? 0  // keep the watch predicting across a reroute
+            next.speedMarginKmh = speedMarginKmh
             next.startTime = fix.timestamp  // the rider has moved on while the route was fetched
-            if costing == .walk {  // walking GPS speeds hover around 1 m/s
+            if tripCosting == .walk {  // walking GPS speeds hover around 1 m/s
                 next.offRouteMinSpeed = 0.5
                 next.switchMinSpeed = 0.5
             }
@@ -236,8 +299,25 @@ final class NavigationController: NSObject, ObservableObject {
             if phase == .routing { LiveActivityController.shared.start(destinationName: destinationName ?? "") }
             phase = .navigating
             if let location { handle(location) }
+
+            // Fetch speed limits in the background so initial routing and reroutes never block on /trace_attributes.
+            if tripCosting != .walk && tripCosting != .bicycle {
+                Task { [weak self] in
+                    guard let limits = try? await OpenMapServices.speedLimits(for: route, costing: tripCosting),
+                          !limits.isEmpty else { return }
+                    await MainActor.run {
+                        guard let self, self.tripID == trip, self.routeRequestID == requestID,
+                              self.phase == .navigating, let activeGuidance = self.guidance else { return }
+                        self.route?.speedLimits = limits
+                        activeGuidance.updateSpeedLimits(limits)
+                        let zones = limits.filter { $0.limitKmh > 0 }.count
+                        self.tripLog?.event("speed limits", "\(zones) zones")
+                        if let fixNow = self.location { self.handle(fixNow) }
+                    }
+                }
+            }
         } catch {
-            guard trip == tripID else { return }
+            guard trip == tripID, requestID == routeRequestID else { return }
             tripLog?.event("route failed", error.localizedDescription)
             if phase == .routing {
                 errorMessage = error.localizedDescription
@@ -394,7 +474,8 @@ final class NavigationController: NSObject, ObservableObject {
     private func republish() {
         let light = watchIsLight
         sentLight = light
-        let ctx = WatchContext(vietnamese: vietnamese, light: light, automaticTheme: watchTheme == .automatic)
+        let ctx = WatchContext(vietnamese: vietnamese, light: light,
+                               automaticTheme: watchTheme == .automatic, sound: watchSound)
         let body: [String: Any]
         switch payload {
         case .idle: body = WatchStep.idle(ctx)

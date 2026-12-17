@@ -157,12 +157,13 @@ public struct GuidanceUpdate: Sendable {
     public let held: Bool
 
     /// This update standing still, for a fix that couldn't be placed on the route.
+    /// Clears speed-limit and camera alerts so off-route/held positions never nag with stale cues.
     func holding(at time: Date, distanceFromRoute: Double, needsReroute: Bool) -> GuidanceUpdate {
         GuidanceUpdate(maneuver: maneuver, icon: icon, maneuverIndex: maneuverIndex,
                        distanceToManeuver: distanceToManeuver, cornerIndex: cornerIndex,
                        distanceToCorner: distanceToCorner, remainingDistance: remainingDistance,
                        remainingTime: remainingTime, distanceFromRoute: distanceFromRoute, along: along,
-                       speed: 0, speedLimitKmh: speedLimitKmh, alertKind: alertKind, alertDistM: alertDistM,
+                       speed: 0, speedLimitKmh: 0, alertKind: 0, alertDistM: 0,
                        fixTime: time, arrived: false,
                        needsReroute: needsReroute, held: true)
     }
@@ -171,7 +172,7 @@ public struct GuidanceUpdate: Sendable {
 /// Follows a route from GPS fixes: snaps each fix to the route line and finds
 /// the next maneuver ahead.
 public final class Guidance {
-    public let route: Route
+    public private(set) var route: Route
     public var arrivalRadius = 20.0
     /// Further from the route than this (or than the fix's accuracy, if worse), a fix is
     /// re-acquired anywhere on the route and doesn't count as having arrived. A fix still
@@ -211,6 +212,9 @@ public final class Guidance {
     /// guidance for a new route after a reroute, so the watch keeps predicting.
     public var speed = 0.0
 
+    /// Speeding tolerance above posted limit (km/h); defaults to +5 km/h.
+    public var speedMarginKmh: Int = SpeedAlert.defaultMarginKmh
+
     /// When the fix the route was requested from was taken. The first update then
     /// allows for the distance covered since then, as for any gap between fixes.
     public var startTime: Date?
@@ -234,9 +238,21 @@ public final class Guidance {
     /// (alpha-feature): on long limit segments the limit is only sent to the
     /// watch once overspeed has held for `SpeedAlert.sustainedRequiredSeconds`.
     private var speedingTracker = SustainedSpeedingTracker()
+    /// Precomputed camera matches along `route` so 1 Hz fixes do not rescan pins x shape.
+    private var matchedCameras: [RouteCameraAlert]
 
     public init(route: Route) {
         self.route = route
+        self.matchedCameras = route.cameraPins.alerts(on: route)
+    }
+
+    public func updateSpeedLimits(_ limits: [SpeedLimitSegment]) {
+        route.speedLimits = limits
+    }
+
+    public func updateCameraPins(_ pins: [CameraPin]) {
+        route.cameraPins = pins
+        matchedCameras = pins.alerts(on: route)
     }
 
     /// - Parameters:
@@ -394,18 +410,17 @@ public final class Guidance {
         let arrived = placed && nextIndex == maneuvers.count - 1 && toCorner <= arrivalRadius
 
         // Alpha-feature: the limit reaches the watch only when sustained
-        // overspeed should flash (long segments: after the confirmation
-        // window; short segments: immediately). 0 = watch shows no limit.
+        // overspeed should flash (long merged zones: after the confirmation
+        // window; short zones: immediately). 0 = watch shows no limit.
         let rawLimit = route.speedLimits.speedLimit(atAlongM: along)
-        let longSegment = route.speedLimits.segmentRemainingM(atAlongM: along) >= SpeedAlert.longSegmentMinM
+        let longSegment = route.speedLimits.segmentLengthM(atAlongM: along) >= SpeedAlert.longSegmentMinM
         speedingTracker.requiredSeconds = longSegment ? SpeedAlert.sustainedRequiredSeconds : 0
-        let effectiveLimit = speedingTracker.update(speedKmh: routeSpeed * 3.6, limitKmh: rawLimit, at: time)
+        let effectiveLimit = speedingTracker.update(speedKmh: routeSpeed * 3.6, limitKmh: rawLimit,
+                                                    marginKmh: speedMarginKmh, at: time)
             ? rawLimit : 0
-        // Alpha-feature: nearest camera ahead inside its alert window (if any).
-        let speedingNow = SpeedAlert.state(speedKmh: routeSpeed * 3.6, limitKmh: rawLimit) == .speeding
-        let nextCam = route.cameraPins.alerts(on: route).first { cam in
-            cam.alongM > along && CameraAlert.isDue(distanceM: cam.alongM - along,
-                                                     speedKmh: routeSpeed * 3.6, speeding: speedingNow)
+        // Alpha-feature: nearest pre-matched camera ahead inside its alert window (if any).
+        let nextCam = matchedCameras.first { cam in
+            cam.alongM > along && CameraAlert.isDue(distanceM: cam.alongM - along, speedKmh: routeSpeed * 3.6)
         }
         let alertKind = nextCam != nil ? 1 : 0
         let alertDistM = nextCam.map { Int(($0.alongM - along).rounded()) } ?? 0
@@ -459,15 +474,19 @@ public struct WatchContext: Sendable {
     /// The theme follows sunrise/sunset. The watch then guesses by the time of day
     /// at launch instead of reusing a saved theme that may be hours old.
     public var automaticTheme: Bool
+    /// Whether watch speaker chimes play alongside vibrations on supported watches.
+    public var sound: Bool
 
-    public init(vietnamese: Bool, light: Bool, automaticTheme: Bool = false) {
+    public init(vietnamese: Bool, light: Bool, automaticTheme: Bool = false, sound: Bool = true) {
         self.vietnamese = vietnamese
         self.light = light
         self.automaticTheme = automaticTheme
+        self.sound = sound
     }
 
     var fields: [String: Any] {
-        ["lang": vietnamese ? "vi" : "en", "theme": light ? "light" : "dark", "themeAuto": automaticTheme]
+        ["lang": vietnamese ? "vi" : "en", "theme": light ? "light" : "dark",
+         "themeAuto": automaticTheme, "sound": sound]
     }
 }
 
@@ -536,9 +555,9 @@ public enum WatchStep {
     /// corner being taken counts too: once the step after it is shown, that maneuver may be
     /// far away, but a missed turn must reach the watch fast.
     static func poll(_ u: GuidanceUpdate) -> Int {
-        // While the speeding caption or a camera alert is up (alpha-feature),
-        // keep their numbers fresh.
-        if u.speedLimitKmh > 0 || u.alertKind > 0 { return 1000 }
+        // While speeding, keep 1 s freshness; during a camera alert alone, ease to 3 s while stopped.
+        if u.speedLimitKmh > 0 { return 1000 }
+        if u.alertKind > 0 { return countdownSpeed(u) == 0 ? 3000 : 1000 }
         let near = min(u.distanceToManeuver, u.distanceToCorner)
         if u.distanceFromRoute > countdownCorridor || near < 60 { return 1000 }
         if countdownSpeed(u) == 0, near < 300 { return 3000 }

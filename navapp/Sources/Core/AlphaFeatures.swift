@@ -40,9 +40,21 @@ extension Array where Element == SpeedLimitSegment {
         return lo > 0 ? self[lo - 1].limitKmh : 0
     }
 
+    /// Total length of the merged segment the rider is in at `alongM` (0 when past
+    /// the end or no segments). The sustained-speeding gate keys off this so a
+    /// long zone keeps its confirmation window through its final kilometre.
+    public func segmentLengthM(atAlongM alongM: Double) -> Double {
+        var lo = 0, hi = count
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if self[mid].startM <= alongM { lo = mid + 1 } else { hi = mid }
+        }
+        guard lo > 0 else { return 0 }
+        return Swift.max(0, self[lo - 1].endM - self[lo - 1].startM)
+    }
+
     /// Metres left in the segment the rider is in at `alongM` (0 when past the end
-    /// or no segments). The sustained-speeding gate keys off this: see
-    /// `SpeedAlert.longSegmentMinM`.
+    /// or no segments).
     public func segmentRemainingM(atAlongM alongM: Double) -> Double {
         var lo = 0, hi = count
         while lo < hi {
@@ -54,7 +66,7 @@ extension Array where Element == SpeedLimitSegment {
     }
 }
 
-/// Speeding state for one sample, mirroring G Navigation's settings model:
+/// Speeding state for one sample, mirroring the speed-limit model:
 /// a limit can be known without speeding (under it), a warning zone between
 /// the limit and limit+margin, and speeding beyond the margin.
 public enum SpeedState: Sendable, Equatable {
@@ -65,6 +77,10 @@ public enum SpeedState: Sendable, Equatable {
 }
 
 public enum SpeedAlert {
+    /// Default speeding buffer (+5 km/h) so normal GPS Doppler wobble at the
+    /// posted limit doesn't nag, matching typical enforcement tolerance.
+    public static let defaultMarginKmh = 5
+
     /// `speedKmh` NaN/negative or `limitKmh` 0 means unknown.
     public static func state(speedKmh: Double, limitKmh: Int, marginKmh: Int = 0) -> SpeedState {
         guard limitKmh > 0, speedKmh >= 0 else { return .unknown }
@@ -80,7 +96,7 @@ public enum SpeedAlert {
     /// band only after this many continuous seconds over the limit, so an
     /// overtake or a GPS spike never false-alarms.
     public static let sustainedRequiredSeconds = 10.0
-    /// A limit segment at least this long remaining counts as "long distance":
+    /// A limit zone at least this long counts as "long distance":
     /// brief overspeed on it is ignored until sustained; short segments flash
     /// immediately (a 10 s delay could outlast them).
     public static let longSegmentMinM = 1000.0
@@ -110,6 +126,8 @@ public struct SustainedSpeedingTracker: Sendable {
         let over = SpeedAlert.state(speedKmh: speedKmh, limitKmh: limitKmh, marginKmh: marginKmh) == .speeding
         if requiredSeconds <= 0 {
             isFlashing = over
+            accumulated = 0
+            underSince = nil
             lastSampleAt = now
             return isFlashing
         }
@@ -139,29 +157,29 @@ public struct SustainedSpeedingTracker: Sendable {
     }
 }
 
-/// Enforcement-camera kinds G Navigation alerts on. PebbleOpenNav has no
-/// camera data source yet (Valhalla doesn't carry cameras; OSM
-/// `highway=speed_camera` nodes would be the open-data source), so this is
-/// the alert *policy* only: when to warn, how far ahead.
+/// Enforcement-camera kinds supported by the camera dataset schema.
 public enum CameraKind: String, Decodable, Sendable, CaseIterable {
     case speed, redLightSpeed, enforcement, busLane, hov
     case phoneUse, followingDistance, noise, dummy, other
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        let raw = try container.decode(String.self)
+        self = CameraKind(rawValue: raw) ?? .other
+    }
 }
 
 public enum CameraAlert {
-    /// G Navigation "Auto": warn about 15 seconds of riding ahead, clamped
-    /// to 150...500 m.
+    /// Warn about 15 seconds of riding ahead, clamped to 150...500 m.
     public static func alertDistanceM(speedKmh: Double) -> Double {
         min(500, max(150, speedKmh / 3.6 * 15))
     }
 
-    /// Due inside the alert distance; a speeding rider also gets a repeat
-    /// warning close to the camera (G Navigation: "spoken again near it if
-    /// you are over the limit").
-    public static func isDue(distanceM: Double, speedKmh: Double, speeding: Bool) -> Bool {
+    /// Due inside the alert distance ahead of the camera.
+    public static func isDue(distanceM: Double, speedKmh: Double, speeding: Bool = false) -> Bool {
+        let _ = speeding
         guard distanceM >= 0 else { return false }
-        if distanceM <= alertDistanceM(speedKmh: speedKmh) { return true }
-        return speeding && distanceM <= 150
+        return distanceM <= alertDistanceM(speedKmh: speedKmh)
     }
 }
 
@@ -201,85 +219,35 @@ public struct CameraDataset: Decodable, Sendable {
 }
 
 extension Array where Element == CameraPin {
-    /// Pins near `route`, in route order. A pin matches when it snaps within
-    /// `maxDistanceM` of the route line and — when it carries a direction —
-    /// the route's bearing there is within `directionToleranceDeg` of it
-    /// (cameras enforce one direction of travel).
+    /// Pins near `route`, in route order. A pin matches when a route segment snaps
+    /// within `maxDistanceM` of it AND — when the pin carries a direction — that
+    /// segment's bearing is within `directionToleranceDeg` (so opposite carriageways
+    /// on a divided road don't mask the rider's own carriageway).
     public func alerts(on route: Route, maxDistanceM: Double = 50,
                        directionToleranceDeg: Double = 45) -> [RouteCameraAlert] {
         let shape = route.shape, cum = route.cumulative
         guard shape.count >= 2 else { return [] }
         var out: [RouteCameraAlert] = []
         for pin in self {
-            var best: (along: Double, dist: Double, bearing: Double)?
+            var best: (along: Double, dist: Double)?
             for i in 0..<(shape.count - 1) {
                 let (t, dist) = project(pin.coordinate, onto: shape[i], shape[i + 1])
+                guard dist <= maxDistanceM else { continue }
+                if let dir = pin.dirDeg {
+                    let bearing = shape[i].bearing(to: shape[i + 1])
+                    var diff = abs(bearing - dir).truncatingRemainder(dividingBy: 360)
+                    if diff > 180 { diff = 360 - diff }
+                    guard diff <= directionToleranceDeg else { continue }
+                }
                 if best == nil || dist < best!.dist {
-                    best = (cum[i] + t * (cum[i + 1] - cum[i]), dist, shape[i].bearing(to: shape[i + 1]))
+                    best = (cum[i] + t * (cum[i + 1] - cum[i]), dist)
                 }
             }
-            guard let b = best, b.dist <= maxDistanceM else { continue }
-            if let dir = pin.dirDeg {
-                var diff = abs(b.bearing - dir).truncatingRemainder(dividingBy: 360)
-                if diff > 180 { diff = 360 - diff }
-                guard diff <= directionToleranceDeg else { continue }
+            if let b = best {
+                out.append(RouteCameraAlert(pin: pin, alongM: b.along, distanceFromRouteM: b.dist))
             }
-            out.append(RouteCameraAlert(pin: pin, alongM: b.along, distanceFromRouteM: b.dist))
         }
         return out.sorted { $0.alongM < $1.alongM }
-    }
-}
-
-// MARK: - G Navigation maneuver taxonomy -> Pebble watch icons
-
-/// G Navigation ships 64 maneuver PNGs (turn/fork/merge/ramp/roundabout
-/// families, each split by approach angle and side). PebbleOpenNav's watch
-/// has 20 icons. Every GNav name maps onto one of the 20 with no new watch
-/// icons needed; the only loss is approach-angle fussiness the watch icon
-/// already encodes (slight/normal/sharp) and roundabout entry-vs-exit
-/// variants collapsing onto the exit direction, which is what the rider
-/// actually steers by. See docs/ALPHA-FEATURE-FEASIBILITY.md §3.
-public enum GNavManeuverMap {
-    public static func watchManeuver(gnavIconName name: String) -> WatchManeuver {
-        if name.hasPrefix("destination") { return .arrive }
-        if name == "depart" || name == "straight" || name == "name_change" { return .straight }
-
-        if name.hasPrefix("roundabout_") {
-            if name.hasSuffix("_straight") { return .roundaboutStraight }
-            if name.hasSuffix("_u_turn") { return .roundaboutUturn }
-            if name.hasSuffix("_left") { return .roundaboutLeft }
-            if name.hasSuffix("_right") { return .roundaboutRight }
-            // Enter/exit-only icons: first exit in right-hand traffic, the
-            // direction PebbleOpenNav already assumes (Vietnam).
-            return name.contains("_ccw") ? .roundaboutLeft : .roundaboutRight
-        }
-
-        if name.hasPrefix("on_ramp_") || name.hasPrefix("off_ramp_") {
-            if name.hasSuffix("_u_turn_left") { return .uturnLeft }
-            if name.hasSuffix("_u_turn_right") { return .uturnRight }
-            if name.hasSuffix("_left") { return .rampLeft }
-            if name.hasSuffix("_right") { return .rampRight }
-            return .straight
-        }
-
-        if name.hasPrefix("fork_") {
-            return name.hasSuffix("_left") ? .keepLeft : .keepRight
-        }
-        if name.hasPrefix("merge") {
-            if name.hasSuffix("_left") { return .mergeLeft }
-            if name.hasSuffix("_right") { return .mergeRight }
-            return .straight
-        }
-
-        // turn_* and keep_*: angle + side.
-        let left = name.hasSuffix("_left")
-        if name.contains("u_turn") { return left ? .uturnLeft : .uturnRight }
-        if name.contains("sharp") { return left ? .sharpLeft : .sharpRight }
-        if name.hasPrefix("keep_") { return left ? .keepLeft : .keepRight }
-        if name.contains("slight") { return left ? .slightLeft : .slightRight }
-        if left { return .left }
-        if name.hasSuffix("_right") { return .right }
-        return .straight
     }
 }
 
@@ -287,60 +255,100 @@ public enum GNavManeuverMap {
 
 extension OpenMapServices {
     /// Speed-limit segments along `route`, from one /trace_attributes call
-    /// snapping the route shape to the map. Best-effort by design: any
-    /// failure (offline, server limit, shape too long) throws and the caller
-    /// keeps `[]` — no limits shown, navigation unaffected.
+    /// matching the route's encoded polyline to the map. Best-effort by design:
+    /// any failure (offline, server limit) throws and the caller keeps `[]`.
     ///
-    /// The full 6-digit shape can hold thousands of points; map-snap only
-    /// needs the line's course, so sample to ~200 points. Segment distances
-    /// come from the matched edges' own lengths, not the samples.
+    /// Prefers `shape_match: "edge_walk"` with `edge.begin_shape_index` and
+    /// `edge.end_shape_index` so distances map directly onto `route.cumulative`
+    /// without drift from Valhalla's untrimmed edge lengths; falls back to
+    /// sampled `map_snap` if `edge_walk` fails.
     public static func speedLimits(for route: Route, costing: Costing) async throws -> [SpeedLimitSegment] {
         let shape = route.shape
         guard shape.count >= 2 else { return [] }
+        let traceURL = valhallaURL.deletingLastPathComponent().appendingPathComponent("trace_attributes")
+
+        func fetchTrace(body: [String: Any]) async throws -> Data {
+            var request = URLRequest(url: traceURL)
+            request.httpMethod = "POST"
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.timeoutInterval = 20
+            request.httpBody = try JSONSerialization.data(withJSONObject: body)
+            let (data, response) = try await URLSession.shared.data(for: request)
+            guard (response as? HTTPURLResponse)?.statusCode == 200 else {
+                throw ServiceError(message: "speed limits unavailable")
+            }
+            return data
+        }
+
+        let walkBody: [String: Any] = [
+            "encoded_polyline": Polyline.encode(shape),
+            "costing": costing.rawValue,
+            "shape_match": "edge_walk",
+            "units": "kilometers",
+            "filters": ["attributes": ["edge.speed_limit", "edge.length",
+                                       "edge.begin_shape_index", "edge.end_shape_index"]],
+        ]
+        if let data = try? await fetchTrace(body: walkBody) {
+            return try SpeedLimitSegment.parse(traceAttributes: data, cumulative: route.cumulative)
+        }
+
         let stride = max(1, shape.count / 200)
         var sampled = stride == 1 ? shape : shape.enumerated().filter { $0.offset % stride == 0 }.map(\.element)
         if sampled.last != shape.last { sampled.append(shape[shape.count - 1]) }
-
-        var request = URLRequest(url: valhallaURL.deletingLastPathComponent().appendingPathComponent("trace_attributes"))
-        request.httpMethod = "POST"
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.timeoutInterval = 20
-        let body: [String: Any] = [
+        let snapBody: [String: Any] = [
             "shape": sampled.map { ["lat": $0.lat, "lon": $0.lon] },
             "costing": costing.rawValue,
             "shape_match": "map_snap",
+            "units": "kilometers",
             "filters": ["attributes": ["edge.speed_limit", "edge.length"]],
         ]
-        request.httpBody = try JSONSerialization.data(withJSONObject: body)
-        let (data, response) = try await URLSession.shared.data(for: request)
-        guard (response as? HTTPURLResponse)?.statusCode == 200 else {
-            throw ServiceError(message: "speed limits unavailable")
-        }
+        let data = try await fetchTrace(body: snapBody)
         return try SpeedLimitSegment.parse(traceAttributes: data)
     }
 }
 
 extension SpeedLimitSegment {
-    /// Parses a /trace_attributes response (`units: kilometers`, edge
-    /// lengths in km) into cumulative segments in metres.
+    /// Parses a /trace_attributes response (`units: kilometers`, edge lengths in km
+    /// or `begin_shape_index`/`end_shape_index` against `cumulative`) into merged
+    /// speed-limit zones in metres.
     struct TraceAttributes: Decodable {
         struct Edge: Decodable {
             let speedLimit: Int?
             let length: Double
+            let beginShapeIndex: Int?
+            let endShapeIndex: Int?
         }
         let edges: [Edge]
     }
 
-    public static func parse(traceAttributes data: Data) throws -> [SpeedLimitSegment] {
+    public static func parse(traceAttributes data: Data, cumulative: [Double]? = nil) throws -> [SpeedLimitSegment] {
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
         let edges = try decoder.decode(TraceAttributes.self, from: data).edges
         var segments: [SpeedLimitSegment] = []
         var at = 0.0
         for edge in edges where edge.length > 0 {
-            let end = at + edge.length * 1000
-            segments.append(SpeedLimitSegment(startM: at, endM: end, limitKmh: edge.speedLimit ?? 0))
-            at = end
+            // Valhalla uses 255 for "unlimited" on certain road classes; ignore values outside 1...250.
+            let limit = (edge.speedLimit.flatMap { (1...250).contains($0) ? $0 : nil }) ?? 0
+            let startM: Double
+            let endM: Double
+            if let cumulative,
+               let b = edge.beginShapeIndex, let e = edge.endShapeIndex,
+               b >= 0, e > b, e < cumulative.count {
+                startM = cumulative[b]
+                endM = cumulative[e]
+                at = endM
+            } else {
+                startM = at
+                endM = at + edge.length * 1000
+                at = endM
+            }
+            guard endM > startM else { continue }
+            if let last = segments.last, last.limitKmh == limit, abs(last.endM - startM) < 1.0 {
+                segments[segments.count - 1] = SpeedLimitSegment(startM: last.startM, endM: endM, limitKmh: limit)
+            } else {
+                segments.append(SpeedLimitSegment(startM: startM, endM: endM, limitKmh: limit))
+            }
         }
         return segments
     }

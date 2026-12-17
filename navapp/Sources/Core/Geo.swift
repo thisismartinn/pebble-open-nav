@@ -70,4 +70,28 @@ public enum Polyline {
         }
         return coords
     }
+
+    /// Encodes coordinates into a Google-style polyline. Valhalla uses 6 digits of precision.
+    public static func encode(_ coords: [Coordinate], precision: Double = 1e6) -> String {
+        var result = ""
+        result.reserveCapacity(coords.count * 4)
+        var prevLat = 0, prevLon = 0
+        func write(_ delta: Int) {
+            var v = delta < 0 ? ~(delta << 1) : (delta << 1)
+            while v >= 0x20 {
+                result.append(Character(UnicodeScalar((0x20 | (v & 0x1f)) + 63)!))
+                v >>= 5
+            }
+            result.append(Character(UnicodeScalar(v + 63)!))
+        }
+        for c in coords {
+            let lat = Int((c.lat * precision).rounded())
+            let lon = Int((c.lon * precision).rounded())
+            write(lat - prevLat)
+            write(lon - prevLon)
+            prevLat = lat
+            prevLon = lon
+        }
+        return result
+    }
 }

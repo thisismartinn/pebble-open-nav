@@ -16,9 +16,10 @@ app ships for 7 Pebbles in 3 layout families selected at runtime —
 
 **Design ceiling = 144×168, 1-bit, system fonts only** (Gothic/Bitham — no
 custom fonts, no grey: grey is a checkerboard). RAM is tight enough that
-the watch keeps exactly one icon loaded; the AppMessage inbox is 230–234
-bytes. The watch has no registered input at all: screen + vibration are
-the only outputs, all positioning is phone-side, and polls arrive every
+the watch keeps exactly one icon loaded; the AppMessage inbox is 230–274
+bytes. The watch has no registered input at all: screen + vibration (plus
+auto-backlight and short chimes on `emery`/`flint`) are the only outputs,
+all positioning is phone-side, and polls arrive every
 1 s near a turn, up to 10 s on a long straight (the watch dead-reckons
 between them). Anything that doesn't read in <1 s on the smallest screen,
 in sunlight, through a glove's worth of attention, doesn't belong.
@@ -139,42 +140,19 @@ in sunlight, through a glove's worth of attention, doesn't belong.
 | 9 | Recents (idle sheet only) | phone | M |
 | 10 | Numeric limit swap while speeding (only after alpha emulator pass) | watch | M |
 
-## Two guardrail exceptions worth having on Vietnamese roads
-
-Mockups: `docs/mockups/guardrail-mockups.png` (generator:
-`docs/mockups/generate_mockups.py`), drawn at native sizes for flint
-(144×168 B/W), emery (200×228) and gabbro (260×260 round) — normal /
-speeding / camera-ahead.
-
-![Guardrail-exception mockups: normal, speeding, camera ahead, on flint, emery and gabbro](mockups/guardrail-mockups.png)
-
-**Why these two, here:** speeding and penalty-camera fines (speed, red
-light, phone use) are among the largest traffic penalties relative to
-income, the camera network in Hanoi/HCMC keeps growing, and with the
-phone pocketed the watch is the rider's *only* speedometer — today it
-shows no speed at all. That is a genuine gap stock Maps doesn't fill
-either, so it earns space a generic feature wouldn't. Everything else in
-the guardrails list stays out.
-
-**Design rules that keep them non-distracting:**
-
 1. **No new permanent element; each state owns one zone.** Camera-ahead
    recolours the **top zone** (amber with black text on colour watches;
-   inverted flash on entry, then steady inverted, on B/W) — the big
-   coloured area is the sign, readable in peripheral vision. Speeding
-   changes **no colours anywhere**: the buzz is the alarm (owner's call —
-   a colour flash on top of it was two alarms for one event), and the
-   bottom caption **swaps entirely** for two plain lines —
-   `▲ 54 km/h` / `Limit 50` (VI: `Giới hạn 50`) — while sustained. The
-   triangle is drawn as a `GPath` shape (system fonts have no guaranteed
-   `▲` glyph); it beat the original dot and seven other candidates
-   (`docs/mockups/speed-glyph-candidates.png`): warning semantics that
-   match Vietnam's triangular road signs, and legible at 13 px in 1-bit
-   where outline+`!` goes muddy and text glyphs (`•`, `!`) read too light.
-   turn still reads from the middle distance + icon, and the direction
-   caption returns the moment the rider is back under the limit. The
-   top bar is identical in every state, and the moment the state clears
-   the screen is pixel-identical to today.
+   inverted flash on entry, then steady inverted, on B/W; plus RGB amber
+   backlight on `emery`) — the big coloured area is the sign, readable in
+   peripheral vision. Speeding triggers a **red backlight tint on `emery`**
+   plus a triple buzz + speaker chime (`emery`/`flint`), and the bottom
+   caption **swaps** for two plain lines — `▲ 54 km/h` / `Limit 50` (VI:
+   `Giới hạn 50`) — while sustained and outside 70 m of turns/roundabouts.
+   The `GPath` triangle warning glyph matches Vietnamese triangular road
+   signs at 1-bit crispness; the turn still reads from the middle distance
+   + icon, and the direction caption returns on turn approaches or as soon
+   as speed drops below the limit + margin. The top bar is identical in every
+   state, and the moment the state clears the screen is pixel-identical to today.
 2. **Colour is never the only channel.** Camera has its top-zone change
    *and* a double-short buzz; speeding has its caption *and* a triple-
    short buzz — distinct from step (1×250 ms), route (500 ms) and

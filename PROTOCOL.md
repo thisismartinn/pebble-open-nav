@@ -1,18 +1,25 @@
 # PebbleOpenNav protocol (v4)
 
-How the iPhone app (`navapp/`), the watchapp's JavaScript (`navwatch/src/pkjs/index.js`,
-running inside the Pebble iPhone app) and the watch (`navwatch/src/c/pebbleopennav.c`) talk.
+How the iPhone app (`navapp/`), the watchapp's JavaScript (`navwatch/src/pkjs/index.js`
+and bundled Pebble Mobile App 2.0+ plugin `navwatch/src/plugin/index.js`) and the watch
+(`navwatch/src/c/pebbleopennav.c`) talk.
 
 ```
-PebbleOpenNav (iPhone)  --HTTP 127.0.0.1:8765-->  watchapp JS (Pebble app)  --AppMessage-->  watch
-                                                  <-------------------- Tick --------------
+PebbleOpenNav (iPhone)  <--WS /ws or HTTP /step (127.0.0.1:8765)-->  watchapp JS (Pebble app)  --AppMessage-->  watch
+                                                                                                <---- Tick -----
 ```
 
-## 1. `GET http://127.0.0.1:8765/step` (phone → JS)
+When PKJS is alive, it upgrades `ws://127.0.0.1:8765/ws?v=0.8` so urgent changes (step switches,
+reroutes, camera entry, speeding) push without waiting for a poll timer. On iOS, when the
+Pebble app is suspended in the background, the watch's periodic `Tick` wakes PKJS via
+Bluetooth and falls back cleanly to `GET http://127.0.0.1:8765/step` whenever the socket is
+closed or times out (1.5 s watchdog).
 
-The JS asks `/step?t=<ms>&v=0.4`: `t` only defeats caching, `v` is the watchapp's version
-(`VERSION` in `index.js`, `package.json`'s `version` without the patch number). Watchapps
-before v0.4 send no `v`. The phone keeps the last one it got (§5).
+## 1. `GET http://127.0.0.1:8765/step` / `WS /ws` (phone → JS)
+
+The JS asks `/step?t=<ms>&v=0.8` (or connects `/ws?v=0.8`): `t` defeats HTTP caching, `v` is
+the watchapp's version (`VERSION` in `index.js`). Watchapps before v0.4 send no `v`. The phone
+keeps the last one it got (§5).
 
 Every payload has:
 
@@ -21,6 +28,7 @@ Every payload has:
 | `lang` | `"vi"` \| `"en"` | phone language; the watch's texts follow it |
 | `theme` | `"light"` \| `"dark"` | watch theme |
 | `themeAuto` | bool | the phone setting is Automatic (sunrise/sunset) |
+| `sound` | bool | speaker chimes enabled alongside buzzes (supported watches, default `true`) |
 | `poll` | int ms | the phone's suggested time until the watch's next Tick (below) |
 
 Then one of:
@@ -37,6 +45,8 @@ taken (for a roundabout, its exit). The first rule that applies wins:
 
 | state | `poll` |
 |---|---|
+| step: `speedLimit > 0` (active speeding caption) | 1000 |
+| step: `alertKind > 0` (camera ahead), stationary (`speed == 0`) / moving | 3000 / 1000 |
 | step: the rider is more than 15 m from the route, or near is under 60 m (also standing still) | 1000 |
 | step: `speed` is 0 (standing still, e.g. at a red light) and near is under 300 m | 3000 |
 | step: near is under 300 m | 2000 |
@@ -218,24 +228,32 @@ notices the silence itself (§3).
 
   Disconnected keeps the last distance and the current step's icon. The next good step returns
   the watch to the normal screen.
-- **Vibration:**
+- **Vibration, backlight & speaker chimes:**
 
-  | when | buzz |
-  |---|---|
-  | a new `StepId`, except the trip's first step | short pulse (250 ms) |
-  | a new `StepId` from a new route (`StepId / 1000` changed, e.g. a reroute) | long pulse (500 ms) instead |
-  | the predicted `Distance` reaches 100 m | 150 ms on, 100 ms off, 150 ms on |
-  | the local switch at the end of the ToCorner phase, or the phone's message for the same step after the corner | none |
-  | trip end | one light tap (120 ms) |
+  | when | buzz | chime (`emery`, `flint`, when `Sound` on & unmuted) |
+  |---|---|---|
+  | a new `StepId`, except the trip's first step | short pulse (250 ms) | 2-note ascending (`C6`→`E6`, triangle) |
+  | a new `StepId` from a new route (`StepId / 1000` changed, e.g. a reroute) | long pulse (500 ms) instead | 3-note cadence (`E5`→`G5`→`C6`, triangle) |
+  | the predicted `Distance` reaches the approach window (8 s ahead, clamped 50–150 m; 100 m when speed 0) | 150 ms on, 100 ms off, 150 ms on | 2-note soft (`G5`→`B5`, sine) |
+  | sustained speeding begins | 3 short pulses (`100-100-100-100-100`) | 3 low pulses (`D5`) |
+  | camera ahead enters alert window (or jumps >30 m to a next camera) | 2 short pulses (`80-80-80`) | high double-beep (`A6`) |
+  | the local switch at the end of the ToCorner phase, or the phone's message for the same step after the corner | none | none |
+  | trip end | one light tap (120 ms) | 2-note arrival chime (`C6`→`G6`) when `arrived` |
 
-  - The 100 m buzz fires once per step, and only if the step's predicted distance was over
-    100 m when it arrived. A step that arrives with `ToCorner` arms it only when its maneuver is
-    more than 100 m past that corner (`Distance - ToCorner` over 100), so a turn that follows
-    the corner closely doesn't buzz on top of the new-step pulse. There is no 200 m buzz any more.
-  - PebbleOS ignores a vibe asked for while another one plays, so the watch plays one at a
-    time, at least 2 s from the end of one to the start of the next. One buzz can wait: a newer
-    one replaces it, and one still waiting after 3 s is dropped. The trip end drops it too.
-- **End screen:** shown for 10 s, then the app exits.
+  - `light_enable_interaction()` wakes the backlight hands-free whenever a buzz or trip-end cue
+    fires. On **Pebble Time 2** (`emery`, `PBL_RGB_BACKLIGHT`), `light_set_color_rgb888` tints the
+    backlight amber (`0xFF8800`) during a camera alert and red (`0xFF1800`) when speeding or
+    `Disconnected`, restoring `light_set_system_color()` when cleared or at exit.
+  - The approach buzz fires once per step if predicted distance exceeded the approach window on
+    arrival (`Distance - ToCorner` past the corner during a `ToCorner` phase).
+  - Priority: navigation buzzes (`BUZZ_ROUTE`, `BUZZ_STEP`, `BUZZ_APPROACH`) never wait behind or
+    get overwritten by advisory alerts; if speeding and a camera alert trigger together, speeding
+    wins and the camera buzz is suppressed.
+  - PebbleOS ignores a vibe asked for while another one plays, so the watch plays one at a time,
+    at least 2 s from the end of one to the start of the next. One buzz can wait; one still
+    waiting after 3 s is dropped. The trip end drops any waiting buzz.
+- **End screen:** shown for 10 s, then the app exits. Arrived shows the title cleanly centered
+  without a redundant subtitle; phone-stopped shows `"Stopped on phone"`.
 - **Retry:** after an outbox failure or APP_MSG_BUSY, the next Tick goes out after 500 ms
   instead of waiting for the next poll.
 
@@ -243,7 +261,8 @@ notices the silence itself (§3).
 
 - Seconds are always written without a space: `10s` (English and Vietnamese).
 - Watch top bar: remaining `3.7km` (Vietnamese `3,7km`), `11min` (Vietnamese `11 phút`),
-  `ETA 19:25` (Vietnamese `Đến 19:25`, 24-hour).
+  `ETA 19:25` (Vietnamese `Đến 19:25`, 24-hour). When a camera alert token would collide on
+  144 px screens or round bezels, ETA drops cleanly so nothing overlaps.
 - Watch connection texts: `Connecting…` (Vietnamese `Đang kết nối…`) in the top bar; on the
   Disconnected screen `Disconnected` (`Kết nối bị ngắt`) on top and `Connection lost`
   (`Đã mất kết nối`) in the band.
@@ -258,59 +277,58 @@ update too, so an iPhone-only release doesn't ask for a watchapp update.
 
 | watchapp | footer |
 |---|---|
-| hasn't polled yet | `PebbleOpenNav · v0.6.1 (iPhone)` |
-| sent the needed version or a newer one | `PebbleOpenNav · v0.6.1 (iPhone) & v0.5.1 (Pebble)` |
-| sent an older one, or none (before v0.4) | `PebbleOpenNav · v0.6.1 (iPhone) · Pebble app not up to date` (Vietnamese `… · Vui lòng cập nhật app trên Pebble`) |
+| hasn't polled yet | `PebbleOpenNav · v0.7.0 (iPhone)` |
+| sent the needed version or a newer one | `PebbleOpenNav · v0.7.0 (iPhone) & v0.8 (Pebble)` |
+| sent an older one, or none (before v0.4) | `PebbleOpenNav · v0.7.0 (iPhone) · Pebble app not up to date` (Vietnamese `… · Vui lòng cập nhật app trên Pebble`) |
 
-The iPhone app is v0.6.1 (`project.yml` `MARKETING_VERSION` 0.6.1, `CURRENT_PROJECT_VERSION` 7)
-and the watchapp v0.5.1 (`package.json` `"version": "0.5.1"`). A release bumps the app it changes,
-and a watchapp release also `VERSION` in `index.js`. A build with the Google maps source (the
-`google-maps` branch, which needs a Google Cloud project with billing) takes the same version
-with `-a`, e.g. v0.7-a beside v0.7.
+On `alpha-feature`, the iPhone app is v0.7.0 (`project.yml` `MARKETING_VERSION` 0.7.0,
+`CURRENT_PROJECT_VERSION` 8) and the watchapp v0.8.0 (`package.json` `"version": "0.8.0"`,
+`VERSION = '0.8'` in `index.js`). A build with the Google maps source (the `google-maps`
+branch, which needs a Google Cloud project with billing) takes the same version with `-a`,
+e.g. v0.7-a beside v0.7.
 
 ## 6. Alpha-feature branch: `SpeedLimit` (optional)
 
-Branch `alpha-feature` adds one optional key, evaluated from G Navigation's
-speed-limit display (see `docs/ALPHA-FEATURE-FEASIBILITY.md`):
+Branch `alpha-feature` adds speed-limit monitoring:
 
-- HTTP `/step` JSON: `speedLimit` (int, km/h), present only on step payloads
+- HTTP `/step` & WS `/ws` JSON: `speedLimit` (int, km/h), present only on step payloads
   when a limit is known at the fix **and** overspeed is confirmed
-  (`GuidanceUpdate.speedLimitKmh > 0`): immediately on short limit segments,
-  after 10 s continuously over on long ones (≥1 km remaining —
-  `SustainedSpeedingTracker`, docs/UX-REVIEW.md). Sourced on the phone from
-  Valhalla `/trace_attributes` (`edge.speed_limit`) snapped along the route;
-  absent while that lookup has not succeeded. The top zone never changes for
-  speeding; the watch shows `current/limit km/h` in the band caption only.
-- AppMessage: `SpeedLimit` (int32, km/h), forwarded by the JS only when
-  present and > 0, like `ToCorner`. It is the 19th key in `package.json`
-  (appended, so existing key ids keep their meaning), and the watch inbox
-  grew 13 → 14 tuples (230 → 234 bytes) for it.
-- Watch (v0.6.0 on this branch): absent means unknown and never alerts.
-  No colours change for speeding: when the last `Speed` exceeds it, the
-  watch buzzes three short times once per speeding event, and the bottom
-  caption swaps entirely to `▲ current km/h` / `Limit N` (VI: `Giới hạn N`;
-  the triangle is drawn as a `GPath` shape, not a glyph) while the state
-  lasts — the direction text returns when back under, drawn as one
-  left-aligned block so the two lines align.
-- Compatibility: an older watchapp simply never forwards the JSON key; an
-  older nav app sends no key and the new watchapp reads unknown. No version
-  gate change (`watchappNeeded` stays 0.5) because nothing breaks either way.
+  (`GuidanceUpdate.speedLimitKmh > 0`, configurable tolerance defaulting to **+5 km/h**):
+  immediately on short zones, after 10 s continuously over on long merged zones (≥1 km total
+  length — `SustainedSpeedingTracker`). Sourced asynchronously on the phone from Valhalla
+  `/trace_attributes` (`shape_match: "edge_walk"` using `edge.begin_shape_index` /
+  `end_shape_index` against `route.cumulative`, with `"map_snap"` fallback, ignoring unlimited
+  `255` sentinels and merging equal adjacent limits). Initial routing never waits for it.
+- AppMessage: `SpeedLimit` (int32, km/h, 19th key in `package.json`), forwarded by JS when
+  present and > 0 (inbox grew 13 → 14 tuples, 230 → 241 bytes with 7-byte tuple headers).
+- Watch: absent means unknown and never alerts. Within 70 m of a maneuver or inside a
+  roundabout, the bottom caption yields back to the street/exit name so critical turn text
+  stays visible. Otherwise when speeding, the watch buzzes three short times once per event
+  and swaps the bottom caption to `▲ current km/h` / `Limit N` (VI: `Giới hạn N`, drawn as one
+  left-aligned block with a `GPath` triangle), returning to direction text as soon as speed
+  drops back or `Connecting…` / off-route holding clears it.
+- Compatibility: an older watchapp simply ignores `speedLimit`; an older nav app sends no
+  key and the new watchapp reads unknown.
 
 ## 7. Alpha-feature branch: camera ahead (optional)
 
-- HTTP `/step` JSON: `alertKind` (int; 1 = camera, any enforcement kind for
-  now) and `alertDistM` (int, metres along the route), present only while a
-  camera on the route is inside its alert window (`Guidance` matches
-  `Route.cameraPins` against the route — snap ≤50 m, direction ±45° when
-  known — and `CameraAlert.isDue` decides; see
-  `docs/ALPHA-FEATURE-FEASIBILITY.md` §10 for the dataset spike).
-- AppMessage: `AlertKind` + `AlertDistM` (int32 each, appended keys 20–21);
-  the watch inbox grew 14 → 16 tuples (234 → 242 bytes) for them.
-- Watch (v0.7.0 on this branch): while an alert is ahead, the **top zone**
-  is the sign — amber with black text on colour watches; on B/W it flashes
-  inverted for 2 s on entry, then stays inverted — and the **status bar**
-  swaps its minutes token for a procedurally drawn camera glyph + distance
-  (`[cam] 294m`, dead-reckoned like the maneuver distance; remaining and
-  ETA stay). A double-short buzz fires once on entering the window;
-  sustained speeding (above) owns the bottom caption and its buzz wins if
-  both trigger together. Absent keys = no alert, exactly like `SpeedLimit`.
+- HTTP `/step` & WS `/ws` JSON: `alertKind` (int; 1 = camera) and `alertDistM` (int, metres
+  along the route), present while a pre-matched camera along the route (`Route.cameraPins`,
+  snap ≤50 m per segment, direction ±45° when known) is inside its 15 s alert window
+  (clamped 150–500 m). Cleared on `holding` fixes; stationary alerts ease polling to 3000 ms.
+- AppMessage: `AlertKind` + `AlertDistM` (int32 each, keys 20–21; inbox 14 → 16 tuples,
+  241 → 263 bytes).
+- Watch: while active and `SCR_NAV`, the **top zone** turns amber (`GColorChromeYellow` with
+  black text on colour; 500 ms timer inverted flash for 2 s on entry then steady inverted on
+  B/W) and the **status bar** swaps minutes for a procedural camera glyph + rounded distance
+  (`[cam] 290m`), auto-hiding ETA if horizontal space is insufficient. A double-short buzz
+  fires on entry or when advancing directly to another camera (>30 m jump).
+
+## 8. Companion Sound toggle & Manifest v2 Plugin (`v0.8.0`)
+
+- JSON `sound` (bool, default `true`) maps to AppMessage `Sound` (int32 `0`/`1`, key 22;
+  inbox 16 → 17 tuples = **274 bytes** via `dict_calc_buffer_size`) and persists on watch
+  (`PERSIST_KEY_SOUND`). Controls optional synthesized chimes on `emery` and `flint`.
+- `navwatch/package.json` uses Pebble **`manifestVersion: 2`**, declares `usesPermissions: ["LocalNetwork"]`,
+  and bundles `navwatch/src/plugin/index.js` (source `navigation/status`, action `ping`)
+  for Pebble Mobile App 2.0+ plugin support.

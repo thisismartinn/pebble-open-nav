@@ -69,22 +69,84 @@ def fetch(query, label):
     raise RuntimeError(f"{label}: all Overpass endpoints failed: {last}")
 
 
+CARDINAL_DEG = {
+    "N": 0.0, "NNE": 22.5, "NE": 45.0, "ENE": 67.5,
+    "E": 90.0, "ESE": 112.5, "SE": 135.0, "SSE": 157.5,
+    "S": 180.0, "SSW": 202.5, "SW": 225.0, "WSW": 247.5,
+    "W": 270.0, "WNW": 292.5, "NW": 315.0, "NNW": 337.5,
+}
+VALID_KINDS = {
+    "speed", "redLightSpeed", "enforcement", "busLane", "hov",
+    "phoneUse", "followingDistance", "noise", "dummy", "other",
+}
+
+
 def kind_for(tags):
-    enforcement = (tags.get("enforcement") or "").lower()
-    if "traffic_light" in enforcement:
-        return "redLightSpeed" if "speed" in enforcement else "enforcement"
-    if enforcement == "speed_camera" or tags.get("highway") == "speed_camera":
+    enforcement = (tags.get("enforcement") or "").strip().lower()
+    if "traffic_light" in enforcement or "traffic_signals" in enforcement or "red_light" in enforcement:
+        return "redLightSpeed" if ("speed" in enforcement or "maxspeed" in enforcement) else "enforcement"
+    if enforcement in ("speed_camera", "maxspeed", "average_speed") or tags.get("highway") == "speed_camera":
         return "speed"
-    return enforcement or "other"
+    if enforcement in ("bus_lane", "buslane"):
+        return "busLane"
+    if enforcement == "hov":
+        return "hov"
+    if enforcement in ("phone", "phone_use", "mobile_phone"):
+        return "phoneUse"
+    if enforcement in ("distance", "following_distance", "tailgating"):
+        return "followingDistance"
+    if enforcement == "noise":
+        return "noise"
+    if enforcement == "dummy":
+        return "dummy"
+    return "other"
 
 
 def dir_deg(tags):
     for key in ("direction", "bearing"):
-        try:
-            return float(tags[key]) % 360
-        except (KeyError, TypeError, ValueError):
+        raw = tags.get(key)
+        if raw is None:
             continue
+        parts = [p.strip() for p in str(raw).split(";") if p.strip()]
+        if not parts:
+            continue
+        if any(p.lower() in ("both", "all", "forward", "backward") for p in parts) and len(parts) > 1:
+            return None
+        for part in parts:
+            up = part.upper()
+            if up in CARDINAL_DEG:
+                return CARDINAL_DEG[up]
+            try:
+                return float(part) % 360
+            except ValueError:
+                continue
     return None
+
+
+def self_test():
+    assert kind_for({"highway": "speed_camera"}) == "speed"
+    assert kind_for({"enforcement": "maxspeed"}) == "speed"
+    assert kind_for({"enforcement": "average_speed"}) == "speed"
+    assert kind_for({"enforcement": "traffic_signals"}) == "enforcement"
+    assert kind_for({"enforcement": "traffic_signals;maxspeed"}) == "redLightSpeed"
+    assert kind_for({"enforcement": "bus_lane"}) == "busLane"
+    assert kind_for({"enforcement": "unknown_future_tag"}) == "other"
+    assert kind_for({}) == "other"
+
+    assert dir_deg({"direction": "90"}) == 90.0
+    assert dir_deg({"direction": "-30"}) == 330.0
+    assert dir_deg({"direction": "NE"}) == 45.0
+    assert dir_deg({"bearing": "ssw"}) == 202.5
+    assert dir_deg({"direction": "120;300"}) == 120.0
+    assert dir_deg({"direction": "forward;backward"}) is None
+    assert dir_deg({}) is None
+
+    sample_path = "tools/camera-dataset/cameras-hanoi.json"
+    with open(sample_path, "r") as f:
+        data = json.load(f)
+    for cam in data["cameras"]:
+        assert cam["kind"] in VALID_KINDS, f"Invalid kind: {cam['kind']}"
+    print("camera-dataset self-test OK")
 
 
 def main():
@@ -92,7 +154,11 @@ def main():
     ap.add_argument("--bbox", default="20.9,105.6,21.25,106.1",
                     help="south,west,north,east (default: greater Hanoi)")
     ap.add_argument("--out", default="tools/camera-dataset/cameras-hanoi.json")
+    ap.add_argument("--self-test", action="store_true", help="run offline schema/parser checks and exit")
     args = ap.parse_args()
+    if args.self_test:
+        self_test()
+        return
     bbox = [float(v) for v in args.bbox.split(",")]
     bbox_s = ",".join(str(v) for v in bbox)
 

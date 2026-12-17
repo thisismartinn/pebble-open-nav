@@ -1,7 +1,7 @@
 {
   "name": "pebbleopennav",
   "author": "Martin",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "keywords": [
     "pebble-app"
   ],
@@ -11,7 +11,11 @@
     "displayName": "PebbleOpenNav",
     "uuid": "02a3a835-6c45-47cc-932a-eac6dc6fec23",
     "sdkVersion": "3",
+    "manifestVersion": 2,
     "enableMultiJS": true,
+    "usesPermissions": [
+      "LocalNetwork"
+    ],
     "targetPlatforms": [
       "aplite",
       "basalt",
@@ -45,8 +49,34 @@
       "ToCorner",
       "SpeedLimit",
       "AlertKind",
-      "AlertDistM"
+      "AlertDistM",
+      "Sound"
     ],
+    "plugin": {
+      "description": "Exposes live PebbleOpenNav status from the iPhone companion on 127.0.0.1:8765 for Pebble Mobile App 2.0+ plugins.",
+      "script": "src/plugin/index.js",
+      "sources": [
+        {
+          "category": "navigation",
+          "items": ["status"],
+          "properties": {
+            "active": ["shortText"],
+            "instruction": ["shortText"],
+            "distance": ["shortText"],
+            "eta": ["shortText"]
+          },
+          "suggestedRefreshIntervalSec": 60
+        }
+      ],
+      "actions": [
+        {
+          "name": "ping",
+          "description": "Refresh current navigation status from the companion app on 127.0.0.1:8765.",
+          "parameters": { "type": "object", "properties": {}, "required": [] },
+          "targets": ["navigation/status"]
+        }
+      ]
+    },
     "resources": {
       "media": [
         {

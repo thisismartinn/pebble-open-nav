@@ -108,4 +108,14 @@
 "© OpenStreetMap contributors" = "© OpenStreetMap contributors";
 "Routes: Valhalla" = "Routes: Valhalla";
 "House-number addresses: Photon" = "House-number addresses: Photon";
+"Speed Limits & Cameras" = "Speed Limits & Cameras";
+"OpenStreetMap speed limits and cameras cover only part of the road network and never replace posted signs." = "OpenStreetMap speed limits and cameras cover only part of the road network and never replace posted signs.";
 "Done" = "Done";
+
+/* Watch-first companion additions */
+"Recent" = "Recent";
+"Watch Chimes" = "Watch Chimes";
+"Speed Margin" = "Speed Margin";
+"Exact" = "Exact";
+"+5 km/h" = "+5 km/h";
+"+10 km/h" = "+10 km/h";

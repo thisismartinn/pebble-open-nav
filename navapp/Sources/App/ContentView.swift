@@ -214,6 +214,31 @@ private struct TripSheet: View {
                     }
                 }
                 addressSection
+                if search.query.isEmpty, !nav.recents.isEmpty {
+                    Section("Recent") {
+                        ForEach(nav.recents) { recent in
+                            Button {
+                                search.reset()
+                                nav.start(to: recent.place)
+                            } label: {
+                                Label {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(recent.name)
+                                        if !recent.detail.isEmpty {
+                                            Text(recent.detail)
+                                                .font(.subheadline)
+                                                .foregroundStyle(.secondary)
+                                        }
+                                    }
+                                } icon: {
+                                    Image(systemName: "clock.arrow.circlepath")
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                            .tint(.primary)
+                        }
+                    }
+                }
             }
 
             Section("Route Options") {
@@ -338,7 +363,6 @@ private struct TripSheet: View {
                 Button("End Route", role: .destructive) { nav.stop() }
             }
             precisionSection
-            watchSection
         }
         .sheetGlassListBackground(detent)
         .contentMargins(.top, Self.underTitle, for: .scrollContent)
@@ -377,6 +401,24 @@ private struct TripSheet: View {
                     Text("Watch Display")
                 } icon: {
                     Image(systemName: "circle.lefthalf.filled").foregroundStyle(.primary)
+                }
+            }
+            Toggle(isOn: $nav.watchSound) {
+                Label {
+                    Text("Watch Chimes")
+                } icon: {
+                    Image(systemName: "speaker.wave.2").foregroundStyle(.primary)
+                }
+            }
+            Picker(selection: $nav.speedMarginKmh) {
+                Text("Exact").tag(0)
+                Text("+5 km/h").tag(5)
+                Text("+10 km/h").tag(10)
+            } label: {
+                Label {
+                    Text("Speed Margin")
+                } icon: {
+                    Image(systemName: "gauge.with.needle").foregroundStyle(.primary)
                 }
             }
             if let log = nav.tripLogURL {
@@ -511,6 +553,13 @@ private struct MapDataSheet: View {
                     Link("© OpenStreetMap contributors", destination: URL(string: "https://www.openstreetmap.org/copyright")!)
                 } header: {
                     Text("House-number addresses: Photon")
+                }
+                Section {
+                    Text("OpenStreetMap speed limits and cameras cover only part of the road network and never replace posted signs.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                } header: {
+                    Text("Speed Limits & Cameras")
                 }
             }
             .navigationTitle("Map Data")

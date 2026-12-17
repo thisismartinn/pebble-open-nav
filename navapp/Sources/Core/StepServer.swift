@@ -1,9 +1,11 @@
+import CryptoKit
 import Foundation
 import Network
 
-/// Tiny HTTP server bound to the loopback interface only (127.0.0.1), so no
-/// other device can reach it. The Pebble app's watchapp JavaScript polls
-/// GET /step on every tick from the watch.
+/// Tiny HTTP + RFC 6455 WebSocket server bound to loopback only (127.0.0.1), so
+/// no other device can reach it. The Pebble app's watchapp JavaScript polls
+/// GET /step (or upgrades to /ws) on every Tick and receives pushed updates when
+/// PKJS is awake.
 public final class StepServer: @unchecked Sendable {
     public static let port: UInt16 = 8765
 
@@ -14,8 +16,8 @@ public final class StepServer: @unchecked Sendable {
 
     /// Called on the server's queue whenever the listener's state changes.
     public var onStateChange: (@Sendable (State) -> Void)?
-    /// Called on the server's queue for every GET /step, with the time since the
-    /// previous one (nil for the first).
+    /// Called on the server's queue for every GET /step or WS tick, with the time since
+    /// the previous one (nil for the first).
     public var onPoll: (@Sendable (_ time: Date, _ gap: TimeInterval?) -> Void)?
 
     /// A longer gap between polls means the watchapp was closed in between, so the
@@ -30,15 +32,26 @@ public final class StepServer: @unchecked Sendable {
     private var maxGap: TimeInterval = 0
     private var requests = 0
     private var version: String?
+    private var wsClients: [ObjectIdentifier: NWConnection] = [:]
+    private var wsBuffers: [ObjectIdentifier: Data] = [:]
 
     public init() {}
 
-    /// Replaces what GET /step returns.
+    /// Replaces what GET /step returns and pushes immediately to connected WebSocket clients.
     public func publish(_ step: [String: Any]) {
         guard let data = try? JSONSerialization.data(withJSONObject: step) else { return }
         lock.lock()
+        let changed = body != data
         body = data
         lock.unlock()
+        guard changed else { return }
+        queue.async {
+            guard !self.wsClients.isEmpty else { return }
+            let frame = Self.wsFrame(opcode: 0x1, payload: data)
+            for conn in self.wsClients.values {
+                conn.send(content: frame, completion: .contentProcessed { _ in })
+            }
+        }
     }
 
     /// When the watch last polled, and the longest gap between polls and their count
@@ -85,6 +98,7 @@ public final class StepServer: @unchecked Sendable {
 
     public func stop() {
         queue.async {
+            self.closeAllWebSockets()
             self.listener?.cancel()
             self.listener = nil
         }
@@ -97,6 +111,7 @@ public final class StepServer: @unchecked Sendable {
     /// sooner fails with "Address already in use".
     public func restart() {
         queue.async {
+            self.closeAllWebSockets()
             guard let old = self.listener else { return self.startOnQueue() }
             self.listener = nil
             old.stateUpdateHandler = { [weak self] state in
@@ -158,8 +173,46 @@ public final class StepServer: @unchecked Sendable {
                 connection.cancel()
                 return
             }
-            // "GET /step?t=123&v=0.4 HTTP/1.1"
-            let path = request.split(separator: " ").dropFirst().first.map(String.init) ?? ""
+            let lines = request.components(separatedBy: "\r\n")
+            let requestLine = lines.first ?? ""
+            let path = requestLine.split(separator: " ").dropFirst().first.map(String.init) ?? ""
+            var headers: [String: String] = [:]
+            for line in lines.dropFirst() {
+                if line.isEmpty { break }
+                if let colon = line.firstIndex(of: ":") {
+                    let key = line[..<colon].trimmingCharacters(in: .whitespaces).lowercased()
+                    let val = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+                    headers[key] = val
+                }
+            }
+
+            if path.hasPrefix("/ws"),
+               headers["upgrade"]?.lowercased() == "websocket",
+               let wsKey = headers["sec-websocket-key"] {
+                let accept = Self.webSocketAccept(for: wsKey)
+                let handshake = "HTTP/1.1 101 Switching Protocols\r\n"
+                    + "Upgrade: websocket\r\n"
+                    + "Connection: Upgrade\r\n"
+                    + "Sec-WebSocket-Accept: \(accept)\r\n\r\n"
+                let id = ObjectIdentifier(connection)
+                self.wsClients[id] = connection
+                self.wsBuffers[id] = Data()
+                let now = Date()
+                let version = URLComponents(string: path)?.queryItems?.first { $0.name == "v" }?.value
+                let (gap, body) = self.recordPoll(at: now, version: version)
+                self.onPoll?(now, gap)
+                let welcome = Data(handshake.utf8) + Self.wsFrame(opcode: 0x1, payload: body)
+                connection.send(content: welcome, completion: .contentProcessed { [weak self, weak connection] error in
+                    guard let self, let connection else { return }
+                    if error != nil {
+                        self.closeWebSocket(id: id)
+                    } else {
+                        self.receiveWebSocket(connection, id: id)
+                    }
+                })
+                return
+            }
+
             let response: Data
             if path.hasPrefix("/step") {
                 let now = Date()
@@ -172,6 +225,124 @@ public final class StepServer: @unchecked Sendable {
             }
             connection.send(content: response, completion: .contentProcessed { _ in connection.cancel() })
         }
+    }
+
+    private func receiveWebSocket(_ connection: NWConnection, id: ObjectIdentifier) {
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 8192) { [weak self, weak connection] data, _, isComplete, error in
+            guard let self, let connection else { return }
+            if let data, !data.isEmpty {
+                var buf = self.wsBuffers[id] ?? Data()
+                buf.append(data)
+                if !self.processWebSocketFrames(&buf, for: connection, id: id) {
+                    self.closeWebSocket(id: id)
+                    return
+                }
+                self.wsBuffers[id] = buf
+            }
+            if isComplete || error != nil {
+                self.closeWebSocket(id: id)
+                return
+            }
+            self.receiveWebSocket(connection, id: id)
+        }
+    }
+
+    private func processWebSocketFrames(_ buf: inout Data, for connection: NWConnection, id: ObjectIdentifier) -> Bool {
+        while buf.count >= 2 {
+            let b0 = buf[buf.startIndex]
+            let b1 = buf[buf.startIndex + 1]
+            let opcode = b0 & 0x0F
+            let masked = (b1 & 0x80) != 0
+            var payloadLen = Int(b1 & 0x7F)
+            var offset = 2
+            if payloadLen == 126 {
+                guard buf.count >= offset + 2 else { return true }
+                payloadLen = (Int(buf[buf.startIndex + offset]) << 8) | Int(buf[buf.startIndex + offset + 1])
+                offset += 2
+            } else if payloadLen == 127 {
+                guard buf.count >= offset + 8 else { return true }
+                var rawLen: UInt64 = 0
+                for j in 0..<8 {
+                    rawLen = (rawLen << 8) | UInt64(buf[buf.startIndex + offset + j])
+                }
+                guard rawLen <= 65536 else { return false }
+                payloadLen = Int(rawLen)
+                offset += 8
+            }
+            let maskOffset = offset
+            let maskLen = masked ? 4 : 0
+            let totalLen = offset + maskLen + payloadLen
+            guard buf.count >= totalLen else { return true }
+
+            var payload = Data(buf[(buf.startIndex + offset + maskLen)..<(buf.startIndex + totalLen)])
+            if masked {
+                let maskBytes = [
+                    buf[buf.startIndex + maskOffset],
+                    buf[buf.startIndex + maskOffset + 1],
+                    buf[buf.startIndex + maskOffset + 2],
+                    buf[buf.startIndex + maskOffset + 3],
+                ]
+                for i in 0..<payload.count {
+                    payload[i] ^= maskBytes[i & 3]
+                }
+            }
+            buf = Data(buf.dropFirst(totalLen))
+
+            switch opcode {
+            case 0x8:  // close
+                connection.send(content: Self.wsFrame(opcode: 0x8, payload: Data()), completion: .contentProcessed { _ in })
+                return false
+            case 0x9:  // ping -> pong
+                connection.send(content: Self.wsFrame(opcode: 0xA, payload: payload), completion: .contentProcessed { _ in })
+            case 0x1:  // text tick
+                let obj = (try? JSONSerialization.jsonObject(with: payload)) as? [String: Any]
+                let version = obj?["v"] as? String
+                let now = Date()
+                let (gap, body) = recordPoll(at: now, version: version)
+                onPoll?(now, gap)
+                connection.send(content: Self.wsFrame(opcode: 0x1, payload: body), completion: .contentProcessed { _ in })
+            default:
+                break
+            }
+        }
+        return true
+    }
+
+    private func closeWebSocket(id: ObjectIdentifier) {
+        wsClients.removeValue(forKey: id)?.cancel()
+        wsBuffers.removeValue(forKey: id)
+    }
+
+    private func closeAllWebSockets() {
+        for conn in wsClients.values { conn.cancel() }
+        wsClients.removeAll()
+        wsBuffers.removeAll()
+    }
+
+    private static func webSocketAccept(for key: String) -> String {
+        let digest = Insecure.SHA1.hash(data: Data((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").utf8))
+        return Data(digest).base64EncodedString()
+    }
+
+    private static func wsFrame(opcode: UInt8, payload: Data) -> Data {
+        var out = Data()
+        out.append(0x80 | (opcode & 0x0F))
+        let len = payload.count
+        if len < 126 {
+            out.append(UInt8(len))
+        } else if len <= 0xFFFF {
+            out.append(126)
+            out.append(UInt8((len >> 8) & 0xFF))
+            out.append(UInt8(len & 0xFF))
+        } else {
+            out.append(127)
+            let len64 = UInt64(len)
+            for shift in stride(from: 56, through: 0, by: -8) {
+                out.append(UInt8((len64 >> shift) & 0xFF))
+            }
+        }
+        out.append(payload)
+        return out
     }
 
     private static func http(status: String, body: Data) -> Data {
