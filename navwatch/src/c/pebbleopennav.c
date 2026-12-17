@@ -50,7 +50,7 @@ enum { ST_WAITING = 0, ST_NO_TRIP = 1, ST_ROUTING = 2, ST_NO_PHONE = 3 };
 static Window *s_window;
 static Layer *s_layer;
 static GPath *s_nav_arrow;
-static GPath *s_warn_triangle, *s_warn_triangle_big;  // speeding caption glyph (alpha-feature)
+static GPath *s_warn_triangle, *s_warn_triangle_big, *s_warn_triangle_xl;  // speeding caption glyph (alpha-feature)
 static GBitmap *s_icon;     // the icon of s_icon_code, loaded when first drawn
 static int s_icon_code;
 static GTextAttributes *s_band_flow;  // getafix: the band's lines follow the circle
@@ -151,19 +151,20 @@ typedef struct {
 // the others keep v2's sizes, and chalk gets getafix's v2 layout scaled to 180 px.
 typedef struct {
   int16_t top1_y, top2_y;          // top bar text line boxes; top2_y 0: one line
+  int16_t top_max_w;               // max row-2 width on 2-row top bars before step-down/drop
   int16_t mid_y;                   // distance and icon, down to the band
   int16_t band_y;                  // instruction band, to the bottom of the screen
   int16_t band_text_w, band_pad_top, band_pad_bottom;
   int16_t lost_top_y, lost_mid_y;  // Disconnected: its top bar text, and where the middle starts
   int16_t icon_w, icon_h;          // turn icons
-  bool big;                        // obelix, getafix: v3 sizes
+  bool big;                        // obelix, getafix: v3/v4 large sizes
 } Layout;
 static Layout s_layout;
 
-// The fonts for the layout. status: Connecting… and Disconnected in the top bar;
-// band_small: the band text when it doesn't fit in band.
+// The fonts for the layout. top_small: row-2 fallback; status: Connecting… and Disconnected
+// in the top bar; band_mid / band_small: fallbacks when the band text doesn't fit in band.
 typedef struct {
-  Font remain, top, status, dist, band, band_small, title, sub;
+  Font remain, top, top_small, status, dist, band, band_mid, band_small, title, sub;
 } Fonts;
 static Fonts s_fonts;
 
@@ -514,6 +515,7 @@ static void prv_text(GContext *ctx, const char *text, Font f, GRect box, GTextAl
 #define DY14 (-2)   // Gothic 14: capitals at 5..13 of the 14 px line
 #define DY18 (-3)   // Gothic 18 and 18 Bold: 7..17 of 18
 #define DY24 (-4)   // Gothic 24 Bold: 10..23 of 24
+#define DY28 (-5)   // Gothic 28 Bold: capitals at 10..27 of 28
 #define DY30 (-4)   // Bitham 30 Black: 9..29 of 30
 #define DY42 (-6)   // Bitham 42 Bold: 13..41 of 42 (digits 12..41)
 
@@ -660,41 +662,50 @@ static void prv_draw(Layer *layer, GContext *ctx) {
     const int y = v->screen == SCR_DISCONNECTED ? L->lost_top_y : (L->mid_y - F->status.h) / 2;
     prv_text(ctx, v->status, F->status, GRect(4, y, w - 8, F->status.h + 2), GTextAlignmentCenter);
   } else {
-    const int mins_w = prv_text_w(v->mins, F->top.font), eta_w = prv_text_w(v->eta, F->top.font);
-    const int remain_w = prv_text_w(v->remain, F->remain.font);
     // Camera ahead (alpha-feature): the minutes token swaps for [glyph] + distance;
     // remaining and ETA stay unless ETA would collide on narrow screens.
     char cam_text[16] = "";
-    const int glyph_w = L->big ? 17 : 13, glyph_h = L->big ? 13 : 10;
-    int tok_w = mins_w;
     if (v->cam) {
       const int cm = v->cam_m;
       if (cm < 100) snprintf(cam_text, sizeof(cam_text), "%dm", (cm / 5) * 5);
       else if (cm < 1000) snprintf(cam_text, sizeof(cam_text), "%dm", (cm / 10) * 10);
       else if (cm < 100000) snprintf(cam_text, sizeof(cam_text), TR("%d.%dkm", "%d,%dkm"), cm / 1000, (cm % 1000) / 100);
       else snprintf(cam_text, sizeof(cam_text), "%dkm", cm / 1000);
-      tok_w = glyph_w + 3 + prv_text_w(cam_text, F->top.font);
     }
+    Font top_font = F->top;
+    int glyph_w = top_font.h >= 24 ? 20 : top_font.h >= 18 ? 17 : 13;
+    int glyph_h = top_font.h >= 24 ? 15 : top_font.h >= 18 ? 13 : 10;
+    int mins_w = prv_text_w(v->mins, top_font.font), eta_w = prv_text_w(v->eta, top_font.font);
+    int tok_w = v->cam ? (glyph_w + 3 + prv_text_w(cam_text, top_font.font)) : mins_w;
     bool show_eta;
     int x, y = L->top1_y;
     if (L->top2_y) {
+      if ((tok_w + 8 + eta_w) > L->top_max_w && F->top_small.font != F->top.font) {
+        top_font = F->top_small;
+        glyph_w = top_font.h >= 24 ? 20 : top_font.h >= 18 ? 17 : 13;
+        glyph_h = top_font.h >= 24 ? 15 : top_font.h >= 18 ? 13 : 10;
+        mins_w = prv_text_w(v->mins, top_font.font);
+        eta_w = prv_text_w(v->eta, top_font.font);
+        tok_w = v->cam ? (glyph_w + 3 + prv_text_w(cam_text, top_font.font)) : mins_w;
+      }
       prv_text(ctx, v->remain, F->remain, GRect(0, y, w, F->remain.h + 2), GTextAlignmentCenter);
-      show_eta = (tok_w + 8 + eta_w) <= (w - 48);
+      show_eta = (tok_w + 8 + eta_w) <= L->top_max_w;
       x = show_eta ? (w - (tok_w + 8 + eta_w)) / 2 : (w - tok_w) / 2;
-      y = L->top2_y;
+      y = L->top2_y + (F->top.h - top_font.h) / 2;
     } else {
+      const int remain_w = prv_text_w(v->remain, F->remain.font);
       show_eta = (4 + remain_w + 6 + tok_w + 8 + eta_w + 4) <= w;
       prv_text(ctx, v->remain, F->remain, GRect(4, y, remain_w + 2, F->remain.h + 2), GTextAlignmentLeft);
       x = show_eta ? (w - 4 - eta_w - 8 - tok_w) : (w - 4 - tok_w);
     }
     if (v->cam) {
-      prv_draw_camera_glyph(ctx, x, y + (F->top.h - glyph_h) / 2, glyph_w, glyph_h, th.fg, th.bg);
-      prv_text(ctx, cam_text, F->top, GRect(x + glyph_w + 3, y, tok_w - glyph_w - 3 + 2, F->top.h + 2),
+      prv_draw_camera_glyph(ctx, x, y + top_font.dy + top_font.h - glyph_h, glyph_w, glyph_h, th.fg, th.bg);
+      prv_text(ctx, cam_text, top_font, GRect(x + glyph_w + 3, y, tok_w - glyph_w - 3 + 2, top_font.h + 2),
                GTextAlignmentLeft);
     } else {
-      prv_text(ctx, v->mins, F->top, GRect(x, y, mins_w + 2, F->top.h + 2), GTextAlignmentLeft);
+      prv_text(ctx, v->mins, top_font, GRect(x, y, mins_w + 2, top_font.h + 2), GTextAlignmentLeft);
     }
-    if (show_eta) prv_text(ctx, v->eta, F->top, GRect(x + tok_w + 8, y, eta_w + 2, F->top.h + 2), GTextAlignmentLeft);
+    if (show_eta) prv_text(ctx, v->eta, top_font, GRect(x + tok_w + 8, y, eta_w + 2, top_font.h + 2), GTextAlignmentLeft);
   }
 
   // Middle: the distance block (64x55, right-aligned), a 20 px gap and the icon box, centred
@@ -743,14 +754,16 @@ static void prv_draw(Layer *layer, GContext *ctx) {
   }
   const GRect area = GRect((w - L->band_text_w + 1) / 2, L->band_y + L->band_pad_top, L->band_text_w,
                            h - L->band_y - L->band_pad_top - L->band_pad_bottom);
-  // A long Vietnamese instruction may not fit in the band font; use the smaller one then.
-  Font font = F->band;
+  // A long Vietnamese instruction may not fit in the band font; step down through smaller ones.
+  const Font band_fonts[] = { F->band, F->band_mid, F->band_small };
+  Font font = band_fonts[0];
   int text_h = prv_band_h(v->band, font, area, area.origin.y, h);
-  if (text_h > area.size.h) {
-    font = F->band_small;
+  for (int i = 1; i < 3 && text_h > area.size.h; i++) {
+    if (band_fonts[i].font == font.font) continue;
+    font = band_fonts[i];
     text_h = prv_band_h(v->band, font, area, area.origin.y, h);
-    if (text_h > area.size.h) text_h = area.size.h;
   }
+  if (text_h > area.size.h) text_h = area.size.h;
   int y = area.origin.y + (area.size.h - text_h) / 2;
   if (s_band_flow && y > area.origin.y) {
     // getafix: the circle is narrower lower down, so lay the text out again where it lands.
@@ -779,8 +792,8 @@ static void prv_draw(Layer *layer, GContext *ctx) {
     strncpy(second, src, sizeof(second) - 1);
     second[sizeof(second) - 1] = '\0';
     const int w1 = prv_text_w(first, font.font), w2 = prv_text_w(second, font.font);
-    GPath *tri = font.h >= 24 ? s_warn_triangle_big : s_warn_triangle;
-    const int tri_half = font.h >= 24 ? 9 : 7;
+    GPath *tri = font.h >= 28 ? s_warn_triangle_xl : font.h >= 24 ? s_warn_triangle_big : s_warn_triangle;
+    const int tri_half = font.h >= 28 ? 10 : font.h >= 24 ? 9 : 7;
     const int tri_total = tri_half * 2 + 4;
     int block_w = tri_total + w1;
     if (w2 > block_w) block_w = w2;
@@ -794,8 +807,8 @@ static void prv_draw(Layer *layer, GContext *ctx) {
       gpath_draw_filled(ctx, tri);
       graphics_context_set_text_color(ctx, th.band_text);
     }
-    prv_text(ctx, first, font, GRect(block_x + tri_total, y, w1 + 2, line_step + 4), GTextAlignmentLeft);
-    prv_text(ctx, second, font, GRect(block_x, y + line_step, w2 + 2, line_step + 4), GTextAlignmentLeft);
+    prv_text(ctx, first, font, GRect(block_x + tri_total, y, w1 + 2, font.h + 8), GTextAlignmentLeft);
+    prv_text(ctx, second, font, GRect(block_x, y + line_step, w2 + 2, font.h + 8), GTextAlignmentLeft);
   } else {
     // The box is a little taller than the lines: Pebble only draws a line whose glyphs fit.
     graphics_draw_text(ctx, v->band, font.font, GRect(area.origin.x, y + font.dy, area.size.w, text_h + 8),
@@ -1044,23 +1057,24 @@ static void prv_window_load(Window *window) {
   Layer *root = window_get_root_layer(window);
   const GRect b = layer_get_bounds(root);
 #ifdef PBL_ROUND
-  if (b.size.w >= 260) s_layout = (Layout){ 3, 24, 45, 140, 208, 4, 16, 8, 35, 48, 56, true };  // getafix
-  else s_layout = (Layout){ 9, 25, 40, 112, 112, 3, 14, 14, 40, 44, 52, false };                  // chalk
+  if (b.size.w >= 260) s_layout = (Layout){ 4, 26, 158, 52, 140, 232, 4, 16, 14, 44, 48, 56, true };  // getafix
+  else s_layout = (Layout){ 9, 25, 132, 40, 112, 112, 3, 14, 14, 40, 44, 52, false };               // chalk
 #else
-  if (b.size.h < 200) s_layout = (Layout){ 3, 0, 20, 85, 140, 3, 8, 3, 20, 44, 52, false };       // asterix
-  else s_layout = (Layout){ 3, 0, 24, 128, 193, 4, 8, 2, 23, 48, 56, true };                      // obelix
+  if (b.size.h < 200) s_layout = (Layout){ 3, 0, 0, 20, 85, 140, 3, 8, 3, 20, 44, 52, false };       // asterix
+  else s_layout = (Layout){ 0, 22, 192, 44, 128, 192, 4, 6, 4, 32, 48, 56, true };                  // obelix
 #endif
   const Font f14 = { fonts_get_system_font(FONT_KEY_GOTHIC_14), DY14, 14 };
   const Font f14b = { fonts_get_system_font(FONT_KEY_GOTHIC_14_BOLD), DY14, 14 };
-  const Font f18 = { fonts_get_system_font(FONT_KEY_GOTHIC_18), DY18, 18 };
   const Font f18b = { fonts_get_system_font(FONT_KEY_GOTHIC_18_BOLD), DY18, 18 };
+  const Font f24 = { fonts_get_system_font(FONT_KEY_GOTHIC_24), DY24, 24 };
   const Font f24b = { fonts_get_system_font(FONT_KEY_GOTHIC_24_BOLD), DY24, 24 };
+  const Font f28b = { fonts_get_system_font(FONT_KEY_GOTHIC_28_BOLD), DY28, 28 };
   if (s_layout.big) {
     const Font f42 = { fonts_get_system_font(FONT_KEY_BITHAM_42_BOLD), DY42, 42 };
-    s_fonts = (Fonts){ f18b, f18, f18b, f42, f24b, f18b, f24b, f18 };
+    s_fonts = (Fonts){ f24b, f24b, f18b, f24b, f42, f28b, f24b, f18b, f28b, f24 };
   } else {
     const Font f30 = { fonts_get_system_font(FONT_KEY_BITHAM_30_BLACK), DY30, 30 };
-    s_fonts = (Fonts){ f14b, f14, f14, f30, f18b, f14b, f24b, f14 };
+    s_fonts = (Fonts){ f14b, f14, f14, f14, f30, f18b, f14b, f14b, f24b, f14 };
   }
 #ifdef PBL_ROUND
   if (s_layout.big) {
@@ -1077,13 +1091,16 @@ static void prv_window_load(Window *window) {
   s_nav_arrow = gpath_create(&arrow_info);
 
   // Warning triangle for the speeding caption (alpha-feature), around its centre:
-  // 14x12 for the small band font, 18x15 for the big one (emery/gabbro).
+  // 14x12 for 18pt, 18x15 for 24pt, 20x17 for 28pt (emery/gabbro).
   static GPoint warn_points[] = { { 0, -6 }, { -7, 6 }, { 7, 6 } };
   static const GPathInfo warn_info = { .num_points = 3, .points = warn_points };
   s_warn_triangle = gpath_create(&warn_info);
   static GPoint warn_big_points[] = { { 0, -7 }, { -9, 8 }, { 9, 8 } };
   static const GPathInfo warn_big_info = { .num_points = 3, .points = warn_big_points };
   s_warn_triangle_big = gpath_create(&warn_big_info);
+  static GPoint warn_xl_points[] = { { 0, -8 }, { -10, 9 }, { 10, 9 } };
+  static const GPathInfo warn_xl_info = { .num_points = 3, .points = warn_xl_points };
+  s_warn_triangle_xl = gpath_create(&warn_xl_info);
 
   s_layer = layer_create(b);
   layer_set_update_proc(s_layer, prv_draw);
@@ -1096,6 +1113,7 @@ static void prv_window_unload(Window *window) {
   gpath_destroy(s_nav_arrow);
   gpath_destroy(s_warn_triangle);
   gpath_destroy(s_warn_triangle_big);
+  gpath_destroy(s_warn_triangle_xl);
   if (s_icon) gbitmap_destroy(s_icon);
   s_icon = NULL;
   s_icon_code = M_NONE;

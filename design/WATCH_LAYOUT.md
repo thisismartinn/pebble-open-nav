@@ -22,10 +22,12 @@ The app also builds for aplite, basalt, chalk and diorite:
   and the new texts apply everywhere.
 
 ## Fonts
-| Figma | Pebble |
+| Figma / Watch | Pebble |
 |---|---|
-| Renaissance 24 Bold | `FONT_KEY_GOTHIC_24_BOLD` |
-| Renaissance 18 Bold 18px | `FONT_KEY_GOTHIC_18_BOLD` |
+| Large watch band / Start & End title (obelix, getafix) | `FONT_KEY_GOTHIC_28_BOLD` |
+| Renaissance 24 Bold (and large watch 2-row top bar) | `FONT_KEY_GOTHIC_24_BOLD` |
+| Large watch Start & End subtitle (obelix, getafix) | `FONT_KEY_GOTHIC_24` |
+| Renaissance 18 Bold 18px (and large watch top-bar fallback) | `FONT_KEY_GOTHIC_18_BOLD` |
 | Renaissance 18 Regular 18px, Renaissance 14 Regular **18px** | `FONT_KEY_GOTHIC_18` |
 | Renaissance 18 Bold 15px (remaining distance, small watches) | `FONT_KEY_GOTHIC_14_BOLD` |
 | Renaissance 18 Regular 14–15px, Renaissance 14 Regular 14px | `FONT_KEY_GOTHIC_14` |
@@ -63,10 +65,10 @@ All sizes are in pixels.
 ### obelix (Pebble Time 2) and getafix (Pebble Round 2)
 | | obelix | getafix |
 |---|---|---|
-| top bar | y 0–24. Remaining distance (Gothic 18 Bold) at x 4, y 2.5, h 19. Minutes and `ETA hh:mm` (Gothic 18) right-aligned to x 196, 8 px apart, y 2, h 20 | y 0–45, two centred lines: remaining distance (Gothic 18 Bold) at y 2, h 19; minutes + ETA (Gothic 18, 8 px apart) at y 23, h 20 |
-| middle | y 24–128 (104) | y 45–140 (95) |
-| band | y 128–228, padding 4 top, 3 right, 8 bottom, 4 left: text box x 4, y 132, w 193, h 88 | y 140–260, padding 4/4/16/4: text box x 26, y 144, w 208, h 100 |
-| band text | Gothic 24 Bold, line height 24, centred both ways | same. On round, use PebbleOS's screen text flow (`graphics_text_attributes_enable_screen_text_flow`) so each line fits inside the circle |
+| top bar | y 0–44, two centred lines: remaining distance (`FONT_KEY_GOTHIC_24_BOLD`) at y 0, minutes/camera + `ETA hh:mm` (`FONT_KEY_GOTHIC_24_BOLD`, 8 px apart) at y 22. If row 2 exceeds 192 px, steps row 2 down to `FONT_KEY_GOTHIC_18_BOLD` before dropping ETA | y 0–52, two centred lines: remaining distance (`FONT_KEY_GOTHIC_24_BOLD`) at y 4, minutes/camera + `ETA hh:mm` (`FONT_KEY_GOTHIC_24_BOLD`, 8 px apart) at y 26. If row 2 exceeds 158 px, steps row 2 down to `FONT_KEY_GOTHIC_18_BOLD` before dropping ETA |
+| middle | y 44–128 (84) | y 52–140 (88) |
+| band | y 128–228, padding 4 top, 4 right, 6 bottom, 4 left: text box x 4, y 132, w 192, h 90 | y 140–260, padding 4/4/16/4: text box x 14, y 144, w 232, h 100 |
+| band text | 3-tier auto-fit: `FONT_KEY_GOTHIC_28_BOLD` → `FONT_KEY_GOTHIC_24_BOLD` → `FONT_KEY_GOTHIC_18_BOLD`, centred both ways | same. On round, use PebbleOS's screen text flow (`graphics_text_attributes_enable_screen_text_flow`) so each line fits inside the circle |
 
 **Middle**, as a group centred horizontally: the distance block (64×55), a 20 px gap, then the
 icon. Centre the group using the icon width: 48 on obelix and getafix, 44 elsewhere.
@@ -106,21 +108,21 @@ step's full screen. Roundabouts have no ease-in.
 ### Disconnected
 The background is `#AA0000` (colour) in both themes.
 - **Top bar:** shows `Disconnected` instead of the distances, centred.
-  - obelix: Gothic 18 Bold, bar y 0–23, text y 2, h 19; middle y 23–128.
-  - getafix: Gothic 18 Bold, bar y 0–35, text y 8, h 19; middle y 35–140.
-  - Small watches: v2 (Gothic 14, bar y 0–21).
+  - obelix: `FONT_KEY_GOTHIC_24_BOLD`, bar y 0–32, text y 4; middle y 32–128.
+  - getafix: `FONT_KEY_GOTHIC_24_BOLD`, bar y 0–44, text y 14; middle y 44–140.
+  - Small watches: v2 (Gothic 14, bar y 0–20).
 - **Middle:** keeps the last distance and the current step's icon.
 - **Band:** says `Connection lost`.
 
 ### Connecting… (new, not in the Figma)
 The normal screen, with the same colours and geometry as the step. Only the top bar's contents
 change to `Connecting…`, centred, in the font the Disconnected top text uses on that platform.
-It is vertically centred in the normal top bar; on getafix, in the 45 px bar.
+It is vertically centred in the normal top bar (44 px on obelix, 52 px on getafix, 20 px on small watches).
 
 ### Start and end
 Padding 10, vertically centred: navigation arrow `Polygon 1` (31.2×33.8, rotated 39.6°
-clockwise), a 2 px gap, the title (Gothic 24 Bold, centred), a 10 px gap, then the subtitle
-(centred). The subtitle is **Gothic 18** on obelix and getafix (Figma 18 px) and Gothic 14
+clockwise), a 2 px gap, the title (`FONT_KEY_GOTHIC_28_BOLD` on obelix and getafix, `FONT_KEY_GOTHIC_24_BOLD` elsewhere, centred), a 10 px gap, then the subtitle
+(centred). The subtitle is `FONT_KEY_GOTHIC_24` on obelix and getafix and `FONT_KEY_GOTHIC_14`
 elsewhere.
 
 | screen | title | subtitle |
