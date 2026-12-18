@@ -774,12 +774,10 @@ static void prv_draw(Layer *layer, GContext *ctx) {
     }
   }
   graphics_context_set_text_color(ctx, th.band_text);
-  // Speeding caption (alpha-feature): drawn line by line as one left-aligned
-  // block (triangle + speed line, limit line under it), centred as a unit.
-  // Per-line centring would leave "Limit …" indented under the speed — the
-  // block reads as one caption. Triangle: GPath shape (no guaranteed ▲ glyph
-  // in the system fonts), centred on the digits' cap height (the line centre
-  // sits high — measured on emulator — so drop by h/6).
+  // Speeding caption (alpha-feature): drawn line by line with each line horizontally
+  // centred (triangle + speed on line 1, limit on line 2). Triangle: GPath shape
+  // (no guaranteed ▲ glyph in the system fonts), centred on the digits' cap height
+  // (the line centre sits high — measured on emulator — so drop by h/6).
   if (v->speeding) {
     char first[24], second[64];
     int n = 0;
@@ -791,24 +789,23 @@ static void prv_draw(Layer *layer, GContext *ctx) {
     const char *src = v->band[n] == '\n' ? v->band + n + 1 : "";
     strncpy(second, src, sizeof(second) - 1);
     second[sizeof(second) - 1] = '\0';
-    const int w1 = prv_text_w(first, font.font), w2 = prv_text_w(second, font.font);
+    const int w1 = prv_text_w(first, font.font);
     GPath *tri = font.h >= 28 ? s_warn_triangle_xl : font.h >= 24 ? s_warn_triangle_big : s_warn_triangle;
     const int tri_half = font.h >= 28 ? 10 : font.h >= 24 ? 9 : 7;
     const int tri_total = tri_half * 2 + 4;
-    int block_w = tri_total + w1;
-    if (w2 > block_w) block_w = w2;
-    const int block_x = area.origin.x + (area.size.w - block_w) / 2;
+    const int line1_w = tri_total + w1;
+    const int line1_x = area.origin.x + (area.size.w - line1_w) / 2;
     const int line_step = text_h / 2;
     if (tri) {
-      const GPoint centre = { (int16_t)(block_x + tri_half),
+      const GPoint centre = { (int16_t)(line1_x + tri_half),
                               (int16_t)(y + font.dy + font.h / 2 + font.h / 6) };
       graphics_context_set_fill_color(ctx, th.band_text);
       gpath_move_to(tri, centre);
       gpath_draw_filled(ctx, tri);
       graphics_context_set_text_color(ctx, th.band_text);
     }
-    prv_text(ctx, first, font, GRect(block_x + tri_total, y, w1 + 2, font.h + 8), GTextAlignmentLeft);
-    prv_text(ctx, second, font, GRect(block_x, y + line_step, w2 + 2, font.h + 8), GTextAlignmentLeft);
+    prv_text(ctx, first, font, GRect(line1_x + tri_total, y, w1 + 2, font.h + 8), GTextAlignmentLeft);
+    prv_text(ctx, second, font, GRect(area.origin.x, y + line_step, area.size.w, font.h + 8), GTextAlignmentCenter);
   } else {
     // The box is a little taller than the lines: Pebble only draws a line whose glyphs fit.
     graphics_draw_text(ctx, v->band, font.font, GRect(area.origin.x, y + font.dy, area.size.w, text_h + 8),
