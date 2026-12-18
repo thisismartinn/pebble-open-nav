@@ -25,10 +25,10 @@ The app also builds for aplite, basalt, chalk and diorite:
 | Figma / Watch | Pebble |
 |---|---|
 | Large watch band / Start & End title (obelix, getafix) | `FONT_KEY_GOTHIC_28_BOLD` |
-| Renaissance 24 Bold (and large watch 2-row top bar) | `FONT_KEY_GOTHIC_24_BOLD` |
-| Large watch Start & End subtitle (obelix, getafix) | `FONT_KEY_GOTHIC_24` |
-| Renaissance 18 Bold 18px (and large watch top-bar fallback) | `FONT_KEY_GOTHIC_18_BOLD` |
-| Renaissance 18 Regular 18px, Renaissance 14 Regular **18px** | `FONT_KEY_GOTHIC_18` |
+| Renaissance 24 Bold (and large watch row-1 remaining distance & status) | `FONT_KEY_GOTHIC_24_BOLD` |
+| Large watch row-2 time/ETA and Start & End subtitle (obelix, getafix) | `FONT_KEY_GOTHIC_24` |
+| Renaissance 18 Bold 18px (and large watch 18pt band fallback) | `FONT_KEY_GOTHIC_18_BOLD` |
+| Renaissance 18 Regular 18px (and large watch row-2 step-down fallback) | `FONT_KEY_GOTHIC_18` |
 | Renaissance 18 Bold 15px (remaining distance, small watches) | `FONT_KEY_GOTHIC_14_BOLD` |
 | Renaissance 18 Regular 14–15px, Renaissance 14 Regular 14px | `FONT_KEY_GOTHIC_14` |
 | Metropolis Black 30 (small watches) | `FONT_KEY_BITHAM_30_BLACK` |
@@ -65,7 +65,7 @@ All sizes are in pixels.
 ### obelix (Pebble Time 2) and getafix (Pebble Round 2)
 | | obelix | getafix |
 |---|---|---|
-| top bar | y 0–44, two centred lines: remaining distance (`FONT_KEY_GOTHIC_24_BOLD`) at y 0, minutes/camera + `ETA hh:mm` (`FONT_KEY_GOTHIC_24_BOLD`, 8 px apart) at y 22. If row 2 exceeds 192 px, steps row 2 down to `FONT_KEY_GOTHIC_18_BOLD` before dropping ETA | y 0–52, two centred lines: remaining distance (`FONT_KEY_GOTHIC_24_BOLD`) at y 4, minutes/camera + `ETA hh:mm` (`FONT_KEY_GOTHIC_24_BOLD`, 8 px apart) at y 26. If row 2 exceeds 158 px, steps row 2 down to `FONT_KEY_GOTHIC_18_BOLD` before dropping ETA |
+| top bar | y 0–44, two centred lines: remaining distance (`FONT_KEY_GOTHIC_24_BOLD`) at y 0, minutes/camera + `ETA hh:mm` (`FONT_KEY_GOTHIC_24`, 8 px apart) at y 22. If row 2 exceeds 192 px, steps row 2 down to `FONT_KEY_GOTHIC_18` before dropping ETA | y 0–52, two centred lines: remaining distance (`FONT_KEY_GOTHIC_24_BOLD`) at y 4, minutes/camera + `ETA hh:mm` (`FONT_KEY_GOTHIC_24`, 8 px apart) at y 26. If row 2 exceeds 158 px, steps row 2 down to `FONT_KEY_GOTHIC_18` before dropping ETA |
 | middle | y 44–128 (84) | y 52–140 (88) |
 | band | y 128–228, padding 4 top, 4 right, 6 bottom, 4 left: text box x 4, y 132, w 192, h 90 | y 140–260, padding 4/4/16/4: text box x 14, y 144, w 232, h 100 |
 | band text | 3-tier auto-fit: `FONT_KEY_GOTHIC_28_BOLD` → `FONT_KEY_GOTHIC_24_BOLD` → `FONT_KEY_GOTHIC_18_BOLD`, centred both ways | same. On round, use PebbleOS's screen text flow (`graphics_text_attributes_enable_screen_text_flow`) so each line fits inside the circle |

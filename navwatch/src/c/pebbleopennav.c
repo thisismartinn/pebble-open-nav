@@ -1062,13 +1062,14 @@ static void prv_window_load(Window *window) {
 #endif
   const Font f14 = { fonts_get_system_font(FONT_KEY_GOTHIC_14), DY14, 14 };
   const Font f14b = { fonts_get_system_font(FONT_KEY_GOTHIC_14_BOLD), DY14, 14 };
+  const Font f18 = { fonts_get_system_font(FONT_KEY_GOTHIC_18), DY18, 18 };
   const Font f18b = { fonts_get_system_font(FONT_KEY_GOTHIC_18_BOLD), DY18, 18 };
   const Font f24 = { fonts_get_system_font(FONT_KEY_GOTHIC_24), DY24, 24 };
   const Font f24b = { fonts_get_system_font(FONT_KEY_GOTHIC_24_BOLD), DY24, 24 };
   const Font f28b = { fonts_get_system_font(FONT_KEY_GOTHIC_28_BOLD), DY28, 28 };
   if (s_layout.big) {
     const Font f42 = { fonts_get_system_font(FONT_KEY_BITHAM_42_BOLD), DY42, 42 };
-    s_fonts = (Fonts){ f24b, f24b, f18b, f24b, f42, f28b, f24b, f18b, f28b, f24 };
+    s_fonts = (Fonts){ f24b, f24, f18, f24b, f42, f28b, f24b, f18b, f28b, f24 };
   } else {
     const Font f30 = { fonts_get_system_font(FONT_KEY_BITHAM_30_BLACK), DY30, 30 };
     s_fonts = (Fonts){ f14b, f14, f14, f14, f30, f18b, f14b, f14b, f24b, f14 };
