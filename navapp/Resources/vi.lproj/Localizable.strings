@@ -119,3 +119,15 @@
 "Exact" = "Đúng giới hạn";
 "+5 km/h" = "+5 km/h";
 "+10 km/h" = "+10 km/h";
+"Show All (%lld)" = "Hiện tất cả (%lld)";
+"Show Fewer" = "Thu gọn";
+"Clear Recent Destinations?" = "Xóa tất cả địa điểm gần đây?";
+"Clear All" = "Xóa tất cả";
+"Opening link…" = "Đang mở liên kết…";
+"Open Map Link" = "Mở liên kết bản đồ";
+"Open Copied Map Link" = "Mở liên kết đã sao chép";
+"Dismiss" = "Đóng";
+"Shared Location" = "Vị trí được chia sẻ";
+"Approximate Area" = "Khu vực gần đúng";
+"Couldn't read a location from this link." = "Không đọc được vị trí từ liên kết này.";
+

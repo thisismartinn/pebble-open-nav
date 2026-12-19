@@ -1,0 +1,601 @@
+import Foundation
+
+/// Result of parsing a Google Maps, Apple Maps, OpenStreetMap, `geo:` URI,
+/// or raw coordinate string.
+public struct ParsedMapLink: Equatable, Sendable {
+    public let coordinate: Coordinate?
+    /// True when the coordinate represents a place pin (`!3d!4d`, `q=`, `ll=`,
+    /// `mlat/mlon`, `geo:`, or raw coordinates); false when it only came from a
+    /// map viewport (`@lat,lon` or OSM `#map=`).
+    public let isExactPin: Bool
+    public let label: String?
+    /// Non-nil when a short link needs HTTP redirect resolution first.
+    public let shortURL: URL?
+
+    public init(coordinate: Coordinate?, isExactPin: Bool, label: String? = nil, shortURL: URL? = nil) {
+        self.coordinate = coordinate
+        self.isExactPin = isExactPin
+        self.label = label
+        self.shortURL = shortURL
+    }
+}
+
+/// Actions dispatched from the `pebbleopennav://` custom URL scheme.
+public enum IncomingAppAction: Equatable, Sendable {
+    case openLink(String, startImmediately: Bool)
+    case routeCoordinate(Coordinate, name: String?, startImmediately: Bool)
+    case routeQuery(String, startImmediately: Bool)
+    case stopNavigation
+}
+
+/// Parses and resolves map links, `geo:` URIs, raw decimal coordinates, and
+/// `pebbleopennav://` URLs without requiring any extra iOS App ID or Share Extension.
+public enum MapLinkParser {
+    // Compiled once using NSRegularExpression so this compiles cleanly on Swift 5 / Catalyst / Linux-safe syntax.
+    private static let rawCoordsRegex = try! NSRegularExpression(
+        pattern: #"^\s*(-?\d+(?:\.\d+)?)\s*(?:,\s*|\s+)(-?\d+(?:\.\d+)?)\s*$"#
+    )
+    private static let embeddedCoordsRegex = try! NSRegularExpression(
+        pattern: #"^\s*(?:loc:)?\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)(?:\s*\((.+)\))?\s*$"#,
+        options: [.caseInsensitive]
+    )
+    private static let urlInTextRegex = try! NSRegularExpression(
+        pattern: #"https?://[^\s<>\"']+"#,
+        options: [.caseInsensitive]
+    )
+    private static let bangPinRegex = try! NSRegularExpression(
+        pattern: #"!3d(-?\d+(?:\.\d+)?)!4d(-?\d+(?:\.\d+)?)"#
+    )
+    private static let atViewportRegex = try! NSRegularExpression(
+        pattern: #"@(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)"#
+    )
+    private static let osmFragmentRegex = try! NSRegularExpression(
+        pattern: #"map=\d+(?:\.\d+)?/(-?\d+(?:\.\d+)?)/(-?\d+(?:\.\d+)?)"#
+    )
+    private static let dmsRegex = try! NSRegularExpression(
+        pattern: #"\d+°\d+'"#
+    )
+    private static let embeddedGoogleMapsURLRegex = try! NSRegularExpression(
+        pattern: #"https?://(?:www\.|maps\.)?google\.[a-z.]+/maps[^\s\"'<>\\]+"#,
+        options: [.caseInsensitive]
+    )
+
+    // MARK: - App URL scheme (`pebbleopennav://`)
+
+    public static func parseAppURL(_ url: URL) -> IncomingAppAction? {
+        guard url.scheme?.lowercased() == "pebbleopennav" else { return nil }
+        let components = URLComponents(url: url, resolvingAgainstBaseURL: false)
+        let action = (url.host ?? components?.path.trimmingCharacters(in: CharacterSet(charactersIn: "/")) ?? "").lowercased()
+        let items = components?.queryItems ?? []
+
+        func value(_ name: String) -> String? {
+            guard let raw = items.first(where: { $0.name.lowercased() == name })?.value?
+                .trimmingCharacters(in: .whitespacesAndNewlines),
+                  !raw.isEmpty else { return nil }
+            return raw
+        }
+
+        func boolFlag(_ name: String, default defaultValue: Bool) -> Bool {
+            guard let raw = value(name)?.lowercased() else { return defaultValue }
+            switch raw {
+            case "1", "true", "yes": return true
+            case "0", "false", "no": return false
+            default: return defaultValue
+            }
+        }
+
+        switch action {
+        case "stop":
+            return .stopNavigation
+        case "open":
+            let go = boolFlag("go", default: false)
+            if let target = value("url") ?? value("q") {
+                return .openLink(target, startImmediately: go)
+            }
+            return nil
+        case "route":
+            let go = boolFlag("go", default: true)
+            if let latStr = value("lat"), let lonStr = value("lon"),
+               let lat = Double(latStr), let lon = Double(lonStr),
+               isValidCoordinate(lat: lat, lon: lon) {
+                return .routeCoordinate(Coordinate(lat: lat, lon: lon), name: value("name"), startImmediately: go)
+            }
+            if let target = value("url") {
+                return .openLink(target, startImmediately: go)
+            }
+            if let query = value("q") {
+                if parse(query) != nil {
+                    return .openLink(query, startImmediately: go)
+                }
+                return .routeQuery(query, startImmediately: go)
+            }
+            return nil
+        default:
+            return nil
+        }
+    }
+
+    // MARK: - Map link / coordinate parsing
+
+    public static func parse(_ rawInput: String) -> ParsedMapLink? {
+        let trimmed = rawInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+
+        // 1. Standalone raw coordinates ("21.0285, 105.8542" or "-33.8688 151.2093").
+        if let coord = parseRawCoordinates(trimmed) {
+            return ParsedMapLink(coordinate: coord, isExactPin: true)
+        }
+
+        // 2. `geo:` URI (`geo:lat,lon?q=lat,lon(Label)` or `geo:0,0?q=Place`).
+        if trimmed.lowercased().hasPrefix("geo:") {
+            return parseGeoURI(trimmed)
+        }
+
+        // 3. Extract first http/https URL from share text and keep surrounding text as fallback label.
+        guard let extracted = extractFirstURL(from: trimmed) else { return nil }
+        return parseURL(extracted.url, fallbackLabel: extracted.fallbackLabel, depth: 0)
+    }
+
+    /// Parses `rawInput` and, if it is a short map link (`maps.app.goo.gl`, `goo.gl/maps`, etc.),
+    /// follows HTTP redirects to extract the final destination coordinates and label.
+    public static func resolve(_ rawInput: String) async -> ParsedMapLink? {
+        guard let initial = parse(rawInput) else { return nil }
+        guard let shortURL = initial.shortURL else { return initial }
+
+        let tracker = RedirectTracker()
+        var request = URLRequest(url: shortURL)
+        request.httpMethod = "GET"
+        request.timeoutInterval = 8
+        request.setValue(
+            "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1",
+            forHTTPHeaderField: "User-Agent"
+        )
+
+        var responseData: Data?
+        var finalURL: URL?
+        do {
+            let (data, response) = try await URLSession.shared.data(for: request, delegate: tracker)
+            responseData = data
+            finalURL = tracker.bestURL ?? response.url
+        } catch {
+            finalURL = tracker.bestURL
+        }
+
+        if let finalURL,
+           let resolved = parseURL(finalURL, fallbackLabel: initial.label, depth: 0),
+           resolved.shortURL == nil {
+            if resolved.coordinate != nil {
+                return resolved
+            }
+            // Keep label if we find coordinates in the HTML body below.
+            if let bodyCoord = responseData.flatMap({ extractFromHTML($0, fallbackLabel: resolved.label ?? initial.label) }) {
+                return bodyCoord
+            }
+            return resolved
+        }
+
+        if let bodyParsed = responseData.flatMap({ extractFromHTML($0, fallbackLabel: initial.label) }) {
+            return bodyParsed
+        }
+
+        return initial
+    }
+
+    // MARK: - Internal URL parsing
+
+    private static func parseURL(_ url: URL, fallbackLabel: String?, depth: Int) -> ParsedMapLink? {
+        guard depth <= 4,
+              let scheme = url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https",
+              let host = url.host?.lowercased() else {
+            return nil
+        }
+
+        let components = URLComponents(url: url, resolvingAgainstBaseURL: false)
+        let path = url.path
+        let lowerPath = path.lowercased()
+        let items = components?.queryItems ?? []
+
+        // 4. Unwrap Google consent / redirect wrappers.
+        if host == "consent.google.com" || host.hasPrefix("consent.google.") {
+            if let target = queryValue("continue", in: items),
+               let unwrapped = URL(string: target) {
+                return parseURL(unwrapped, fallbackLabel: fallbackLabel, depth: depth + 1)
+            }
+        }
+        if isGoogleDomain(host) && lowerPath == "/url" {
+            if let target = queryValue("q", in: items) ?? queryValue("url", in: items),
+               let unwrapped = URL(string: target) {
+                return parseURL(unwrapped, fallbackLabel: fallbackLabel, depth: depth + 1)
+            }
+        }
+
+        // 5. Known map shorteners requiring redirect resolution.
+        if isShortener(host: host, lowerPath: lowerPath, items: items) {
+            return ParsedMapLink(coordinate: nil, isExactPin: false, label: fallbackLabel, shortURL: url)
+        }
+
+        // 6. Recognize supported map hosts only (ignore unrelated web URLs).
+        let isGoogleMaps = isGoogleMapsHost(host: host, lowerPath: lowerPath)
+        let isAppleMaps = host == "maps.apple.com" || host == "maps.apple"
+        let isOSM = host == "openstreetmap.org" || host == "www.openstreetmap.org"
+        guard isGoogleMaps || isAppleMaps || isOSM else { return nil }
+
+        // 7. Extract coordinates in strict priority order.
+        var coordinate: Coordinate?
+        var isExactPin = false
+        var paramLabel: String?
+
+        // Priority 1: Google exact place pin `!3d<lat>!4d<lon>` (take the last match for /dir/ destinations).
+        if isGoogleMaps {
+            let fullString = url.absoluteString
+            let decoded = fullString.removingPercentEncoding ?? fullString
+            if let pin = lastMatchCoordinate(in: fullString, regex: bangPinRegex)
+                ?? lastMatchCoordinate(in: decoded, regex: bangPinRegex) {
+                coordinate = pin
+                isExactPin = true
+            }
+        }
+
+        // Priority 2: Explicit query parameters.
+        let coordKeys = ["destination", "daddr", "q", "query", "ll", "coordinate", "sll", "center"]
+        for key in coordKeys {
+            guard let rawVal = queryValue(key, in: items) else { continue }
+            if let parsed = parseEmbeddedCoordinate(rawVal) {
+                if coordinate == nil {
+                    coordinate = parsed.coordinate
+                    isExactPin = true
+                }
+                if paramLabel == nil, let lbl = cleanLabel(parsed.label) {
+                    paramLabel = lbl
+                }
+                if coordinate != nil && paramLabel != nil { break }
+            }
+        }
+
+        // Priority 3: OSM marker pin (`mlat` & `mlon`).
+        if coordinate == nil, isOSM,
+           let latStr = queryValue("mlat", in: items), let lonStr = queryValue("mlon", in: items),
+           let lat = Double(latStr), let lon = Double(lonStr),
+           isValidCoordinate(lat: lat, lon: lon) {
+            coordinate = Coordinate(lat: lat, lon: lon)
+            isExactPin = true
+        }
+
+        // Priority 4: Google viewport fallback (`@<lat>,<lon>`).
+        if coordinate == nil, isGoogleMaps {
+            let target = url.absoluteString.removingPercentEncoding ?? url.absoluteString
+            if let vp = firstMatchCoordinate(in: target, regex: atViewportRegex) {
+                coordinate = vp
+                isExactPin = false
+            }
+        }
+
+        // Priority 5: OSM fragment viewport fallback (`#map=<zoom>/<lat>/<lon>`).
+        if coordinate == nil, isOSM, let fragment = components?.fragment {
+            if let vp = firstMatchCoordinate(in: fragment, regex: osmFragmentRegex) {
+                coordinate = vp
+                isExactPin = false
+            }
+        }
+
+        // 8. Extract clean place label.
+        let label = extractPlaceLabel(
+            url: url,
+            items: items,
+            isGoogleMaps: isGoogleMaps,
+            paramLabel: paramLabel,
+            fallbackLabel: fallbackLabel
+        )
+
+        guard coordinate != nil || label != nil else { return nil }
+        return ParsedMapLink(coordinate: coordinate, isExactPin: isExactPin, label: label, shortURL: nil)
+    }
+
+    private static func parseGeoURI(_ raw: String) -> ParsedMapLink? {
+        let afterScheme = String(raw.dropFirst(4))
+        let parts = afterScheme.split(separator: "?", maxSplits: 1, omittingEmptySubsequences: false)
+        let coordPart = String(parts[0]).split(separator: ";", maxSplits: 1)[0]
+        var coordinate = parseCoordinatePair(String(coordPart))
+        var label: String?
+
+        if parts.count == 2 {
+            let queryString = String(parts[1])
+            var comps = URLComponents()
+            comps.query = queryString
+            if let q = queryValue("q", in: comps.queryItems ?? []) {
+                if let embedded = parseEmbeddedCoordinate(q) {
+                    coordinate = embedded.coordinate
+                    label = cleanLabel(embedded.label)
+                } else {
+                    label = cleanLabel(q)
+                }
+            }
+        }
+
+        // geo:0,0?q=Place is a common Android/OSM convention meaning "search q, not Null Island".
+        if let c = coordinate, abs(c.lat) < 1e-6, abs(c.lon) < 1e-6, label != nil {
+            coordinate = nil
+        }
+
+        guard coordinate != nil || label != nil else { return nil }
+        return ParsedMapLink(coordinate: coordinate, isExactPin: coordinate != nil, label: label, shortURL: nil)
+    }
+
+    private static func extractFromHTML(_ data: Data, fallbackLabel: String?) -> ParsedMapLink? {
+        let slice = data.prefix(65_536)
+        guard let html = String(data: slice, encoding: .utf8) ?? String(data: slice, encoding: .isoLatin1) else {
+            return nil
+        }
+        // Unescape common JSON/HTML escapes found inside Google Maps short-link pages.
+        let normalized = html
+            .replacingOccurrences(of: #"\/"#, with: "/")
+            .replacingOccurrences(of: #"\u0026"#, with: "&")
+            .replacingOccurrences(of: #"\u003d"#, with: "=")
+            .replacingOccurrences(of: "&amp;", with: "&")
+
+        let ns = normalized as NSString
+        let urlMatches = embeddedGoogleMapsURLRegex.matches(in: normalized, range: NSRange(location: 0, length: ns.length))
+        for match in urlMatches {
+            let candidate = ns.substring(with: match.range)
+            if let url = URL(string: candidate),
+               let parsed = parseURL(url, fallbackLabel: fallbackLabel, depth: 0),
+               parsed.coordinate != nil {
+                return parsed
+            }
+        }
+
+        if let pin = lastMatchCoordinate(in: normalized, regex: bangPinRegex) {
+            return ParsedMapLink(coordinate: pin, isExactPin: true, label: fallbackLabel, shortURL: nil)
+        }
+        return nil
+    }
+
+    // MARK: - Helpers
+
+    private static func isGoogleDomain(_ host: String) -> Bool {
+        host == "google.com"
+            || host == "www.google.com"
+            || host == "m.google.com"
+            || host.range(of: #"^(?:www\.|m\.)?google\.[a-z]{2,3}(?:\.[a-z]{2})?$"#, options: .regularExpression) != nil
+    }
+
+    private static func isGoogleMapsHost(host: String, lowerPath: String) -> Bool {
+        if host.hasPrefix("maps.google.") || host.contains(".maps.google.") {
+            return true
+        }
+        return isGoogleDomain(host) && (lowerPath == "/maps" || lowerPath.hasPrefix("/maps/"))
+    }
+
+    private static func isShortener(host: String, lowerPath: String, items: [URLQueryItem]) -> Bool {
+        if host == "maps.app.goo.gl" { return true }
+        if host == "goo.gl" {
+            return lowerPath.hasPrefix("/maps") || lowerPath.split(separator: "/").count == 1
+        }
+        if host == "g.co" { return lowerPath.hasPrefix("/maps") }
+        if host == "maps.apple" {
+            let directKeys: Set<String> = ["ll", "coordinate", "q", "query", "daddr", "destination", "sll", "center"]
+            return !items.contains { directKeys.contains($0.name.lowercased()) }
+        }
+        if host == "osm.org" || host == "www.osm.org" { return lowerPath.hasPrefix("/go/") }
+        return false
+    }
+
+    private static func extractFirstURL(from text: String) -> (url: URL, fallbackLabel: String?)? {
+        let ns = text as NSString
+        guard let match = urlInTextRegex.firstMatch(in: text, range: NSRange(location: 0, length: ns.length)) else {
+            return nil
+        }
+        var urlText = ns.substring(with: match.range)
+        let trailingPunct = CharacterSet(charactersIn: ".,;>]")
+        while let last = urlText.unicodeScalars.last {
+            if trailingPunct.contains(last) {
+                urlText.removeLast()
+            } else if last == ")" {
+                let opens = urlText.filter { $0 == "(" }.count
+                let closes = urlText.filter { $0 == ")" }.count
+                if closes > opens { urlText.removeLast() } else { break }
+            } else {
+                break
+            }
+        }
+        guard let url = URL(string: urlText) else { return nil }
+
+        let before = ns.substring(to: match.range.location)
+        let after = ns.substring(from: match.range.location + match.range.length)
+        let remainder = (before + " " + after)
+            .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "-–—:,|"))
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let fallback: String? = (!remainder.isEmpty && remainder.count <= 120) ? remainder : nil
+        return (url, fallback)
+    }
+
+    private static func extractPlaceLabel(
+        url: URL,
+        items: [URLQueryItem],
+        isGoogleMaps: Bool,
+        paramLabel: String?,
+        fallbackLabel: String?
+    ) -> String? {
+        if isGoogleMaps {
+            let rawPath = url.path
+            let rawComponents = rawPath.split(separator: "/").map(String.init)
+            if let placeIdx = rawComponents.firstIndex(where: { $0.lowercased() == "place" }),
+               placeIdx + 1 < rawComponents.count {
+                let decoded = decodePlusAndPercent(rawComponents[placeIdx + 1])
+                if let clean = cleanLabel(decoded) { return clean }
+            }
+            if let dirIdx = rawComponents.firstIndex(where: { $0.lowercased() == "dir" }),
+               dirIdx + 1 < rawComponents.count {
+                let tail = rawComponents[(dirIdx + 1)...].prefix {
+                    !$0.hasPrefix("@") && !$0.lowercased().hasPrefix("data=")
+                }
+                if let last = tail.last {
+                    let decoded = decodePlusAndPercent(last)
+                    if let clean = cleanLabel(decoded) { return clean }
+                }
+            }
+        }
+
+        if let paramLabel { return paramLabel }
+
+        let labelKeys = ["name", "q", "query", "destination", "daddr", "address"]
+        for key in labelKeys {
+            guard let raw = queryValue(key, in: items) else { continue }
+            if let embedded = parseEmbeddedCoordinate(raw) {
+                if let clean = cleanLabel(embedded.label) { return clean }
+                continue
+            }
+            let stripped = raw.lowercased().hasPrefix("loc:") ? String(raw.dropFirst(4)) : raw
+            if let clean = cleanLabel(decodePlusAndPercent(stripped)) {
+                return clean
+            }
+        }
+
+        return cleanLabel(fallbackLabel)
+    }
+
+    private static func decodePlusAndPercent(_ value: String) -> String {
+        let withSpaces = value.replacingOccurrences(of: "+", with: " ")
+        return withSpaces.removingPercentEncoding ?? withSpaces
+    }
+
+    private static func cleanLabel(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        let trimmed = raw
+            .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        // Ignore raw coordinate strings and DMS labels like 21°01'42.6"N 105°51'15.1"E.
+        if parseCoordinatePair(trimmed) != nil { return nil }
+        let ns = trimmed as NSString
+        if dmsRegex.firstMatch(in: trimmed, range: NSRange(location: 0, length: ns.length)) != nil {
+            return nil
+        }
+        return trimmed
+    }
+
+    private static func queryValue(_ name: String, in items: [URLQueryItem]) -> String? {
+        let lower = name.lowercased()
+        guard let val = items.first(where: { $0.name.lowercased() == lower })?.value?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+              !val.isEmpty else { return nil }
+        return val
+    }
+
+    private static func parseRawCoordinates(_ text: String) -> Coordinate? {
+        let ns = text as NSString
+        guard let match = rawCoordsRegex.firstMatch(in: text, range: NSRange(location: 0, length: ns.length)),
+              match.numberOfRanges == 3 else { return nil }
+        let latStr = ns.substring(with: match.range(at: 1))
+        let lonStr = ns.substring(with: match.range(at: 2))
+        // Require at least one decimal point so house numbers ("54 123") aren't treated as coordinates.
+        guard latStr.contains(".") || lonStr.contains(".") else { return nil }
+        guard let lat = Double(latStr), let lon = Double(lonStr),
+              isValidCoordinate(lat: lat, lon: lon) else { return nil }
+        return Coordinate(lat: lat, lon: lon)
+    }
+
+    private static func parseCoordinatePair(_ text: String) -> Coordinate? {
+        let stripped = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let parts = stripped.split(separator: ",", maxSplits: 2)
+        guard parts.count == 2,
+              let lat = Double(parts[0].trimmingCharacters(in: .whitespaces)),
+              let lon = Double(parts[1].trimmingCharacters(in: .whitespaces)),
+              isValidCoordinate(lat: lat, lon: lon) else { return nil }
+        return Coordinate(lat: lat, lon: lon)
+    }
+
+    private static func parseEmbeddedCoordinate(_ text: String) -> (coordinate: Coordinate, label: String?)? {
+        let decoded = decodePlusAndPercent(text)
+        let ns = decoded as NSString
+        guard let match = embeddedCoordsRegex.firstMatch(in: decoded, range: NSRange(location: 0, length: ns.length)),
+              match.numberOfRanges >= 3 else { return nil }
+        let latStr = ns.substring(with: match.range(at: 1))
+        let lonStr = ns.substring(with: match.range(at: 2))
+        guard let lat = Double(latStr), let lon = Double(lonStr),
+              isValidCoordinate(lat: lat, lon: lon) else { return nil }
+        var label: String?
+        if match.numberOfRanges >= 4, match.range(at: 3).location != NSNotFound {
+            label = ns.substring(with: match.range(at: 3))
+        }
+        return (Coordinate(lat: lat, lon: lon), label)
+    }
+
+    private static func firstMatchCoordinate(in text: String, regex: NSRegularExpression) -> Coordinate? {
+        let ns = text as NSString
+        for match in regex.matches(in: text, range: NSRange(location: 0, length: ns.length)) {
+            guard match.numberOfRanges >= 3 else { continue }
+            let latStr = ns.substring(with: match.range(at: 1))
+            let lonStr = ns.substring(with: match.range(at: 2))
+            if let lat = Double(latStr), let lon = Double(lonStr), isValidCoordinate(lat: lat, lon: lon) {
+                return Coordinate(lat: lat, lon: lon)
+            }
+        }
+        return nil
+    }
+
+    private static func lastMatchCoordinate(in text: String, regex: NSRegularExpression) -> Coordinate? {
+        let ns = text as NSString
+        var found: Coordinate?
+        for match in regex.matches(in: text, range: NSRange(location: 0, length: ns.length)) {
+            guard match.numberOfRanges >= 3 else { continue }
+            let latStr = ns.substring(with: match.range(at: 1))
+            let lonStr = ns.substring(with: match.range(at: 2))
+            if let lat = Double(latStr), let lon = Double(lonStr), isValidCoordinate(lat: lat, lon: lon) {
+                found = Coordinate(lat: lat, lon: lon)
+            }
+        }
+        return found
+    }
+
+    private static func isValidCoordinate(lat: Double, lon: Double) -> Bool {
+        lat.isFinite && lon.isFinite && (-90...90).contains(lat) && (-180...180).contains(lon)
+    }
+
+    // MARK: - Redirect tracking
+
+    private final class RedirectTracker: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+        private let lock = NSLock()
+        private var _hops = 0
+        private var _bestURL: URL?
+        private static let maxHops = 6
+
+        var bestURL: URL? {
+            lock.lock()
+            defer { lock.unlock() }
+            return _bestURL
+        }
+
+        func urlSession(
+            _ session: URLSession,
+            task: URLSessionTask,
+            willPerformHTTPRedirection response: HTTPURLResponse,
+            newRequest request: URLRequest,
+            completionHandler: @escaping (URLRequest?) -> Void
+        ) {
+            guard let targetURL = request.url else {
+                completionHandler(nil)
+                return
+            }
+
+            let allowFollow: Bool = {
+                lock.lock()
+                defer { lock.unlock() }
+                _hops += 1
+                _bestURL = targetURL
+                if let parsed = MapLinkParser.parseURL(targetURL, fallbackLabel: nil, depth: 0),
+                   parsed.shortURL == nil,
+                   parsed.coordinate != nil {
+                    // Stop before downloading a full Google Maps HTML document.
+                    return false
+                }
+                return _hops < Self.maxHops
+            }()
+
+            completionHandler(allowFollow ? request : nil)
+        }
+    }
+}

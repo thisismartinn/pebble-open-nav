@@ -394,6 +394,98 @@ if alphaCheck {
     check(InstructionText.valhallaText(verboseM) == "Turn right onto Kim Ma",
           "valhallaText drops trailing 'to stay in...' clause")
 
+    // 8. MapLinkParser: Google Maps, Apple Maps, OSM, geo:, raw coordinates, and pebbleopennav://.
+    func near(_ a: Coordinate?, _ lat: Double, _ lon: Double, tol: Double = 1e-4) -> Bool {
+        guard let a else { return false }
+        return abs(a.lat - lat) < tol && abs(a.lon - lon) < tol
+    }
+    let gmPlace = MapLinkParser.parse(
+        "https://www.google.com/maps/place/Ph%E1%BB%9F+B%C3%A1t+%C4%90%C3%A0n/@21.0310,105.8400,17z/data=!3m1!4b1!4m6!3m5!1s0x0:0x0!8m2!3d21.0333!4d105.8455!16s%2Fg"
+    )
+    check(near(gmPlace?.coordinate, 21.0333, 105.8455) && gmPlace?.isExactPin == true && gmPlace?.label == "Phở Bát Đàn",
+          "Google /place/ prefers !3d!4d over @viewport and decodes UTF-8 Vietnamese label (got \(String(describing: gmPlace)))")
+
+    let gmDir = MapLinkParser.parse(
+        "https://www.google.com/maps/dir/21.0000,105.8000/Lotte+Center/@21.02,105.81,14z/data=!4m9!4m8!1m3!2m2!1d105.8!2d21.0!1m3!2m2!1d105.8126!2d21.0322!3d21.0100!4d105.8100!3d21.0322!4d105.8126"
+    )
+    check(near(gmDir?.coordinate, 21.0322, 105.8126) && gmDir?.isExactPin == true && gmDir?.label == "Lotte Center",
+          "Google /dir/ picks last !3d!4d pair and destination label (got \(String(describing: gmDir)))")
+
+    let gmQLabel = MapLinkParser.parse("https://maps.google.com/?q=21.0285,105.8542(Ho+Hoan+Kiem)")
+    check(near(gmQLabel?.coordinate, 21.0285, 105.8542) && gmQLabel?.isExactPin == true && gmQLabel?.label == "Ho Hoan Kiem",
+          "Google ?q=lat,lon(Label) extracts exact pin and label")
+
+    let gmQLoc = MapLinkParser.parse("https://maps.google.com/maps?q=loc:21.0285,105.8542")
+    check(near(gmQLoc?.coordinate, 21.0285, 105.8542) && gmQLoc?.isExactPin == true,
+          "Google ?q=loc:lat,lon extracts exact pin")
+
+    let gmDest = MapLinkParser.parse("https://www.google.com/maps/dir/?api=1&destination=21.0285,105.8542")
+    check(near(gmDest?.coordinate, 21.0285, 105.8542) && gmDest?.isExactPin == true,
+          "Google ?api=1&destination=lat,lon extracts exact pin")
+
+    let gmViewport = MapLinkParser.parse("https://www.google.com/maps/@21.0285,105.8542,16z")
+    check(near(gmViewport?.coordinate, 21.0285, 105.8542) && gmViewport?.isExactPin == false,
+          "Google viewport-only @lat,lon sets isExactPin == false")
+
+    let gmNameOnly = MapLinkParser.parse("https://www.google.com/maps/place/Lotte+Center+Hanoi/")
+    check(gmNameOnly?.coordinate == nil && gmNameOnly?.label == "Lotte Center Hanoi",
+          "Google name-only /place/ extracts label without coordinates")
+
+    let gmShort = MapLinkParser.parse("Phở Thìn\nhttps://maps.app.goo.gl/abc123")
+    check(gmShort?.shortURL?.absoluteString == "https://maps.app.goo.gl/abc123" && gmShort?.label == "Phở Thìn",
+          "Short maps.app.goo.gl link with surrounding share text preserves shortURL and label")
+
+    let gooShort = MapLinkParser.parse("https://goo.gl/maps/xyz789")
+    check(gooShort?.shortURL?.absoluteString == "https://goo.gl/maps/xyz789",
+          "Short goo.gl/maps link detected as shortURL")
+
+    let consent = MapLinkParser.parse(
+        "https://consent.google.com/m?continue=https%3A%2F%2Fwww.google.com%2Fmaps%2F%3Fq%3D21.0285%2C105.8542"
+    )
+    check(near(consent?.coordinate, 21.0285, 105.8542) && consent?.isExactPin == true,
+          "Google consent.google.com redirect unwraps cleanly")
+
+    let appleLL = MapLinkParser.parse("https://maps.apple.com/?ll=21.0285,105.8542&q=Hanoi+Opera+House")
+    check(near(appleLL?.coordinate, 21.0285, 105.8542) && appleLL?.isExactPin == true && appleLL?.label == "Hanoi Opera House",
+          "Apple Maps ?ll=&q= extracts exact pin and label")
+
+    let applePlace = MapLinkParser.parse("https://maps.apple.com/place?coordinate=21.0322,105.8126&name=Lotte+Center")
+    check(near(applePlace?.coordinate, 21.0322, 105.8126) && applePlace?.isExactPin == true && applePlace?.label == "Lotte Center",
+          "Apple Maps /place?coordinate=&name= extracts exact pin and label")
+
+    let osmPin = MapLinkParser.parse("https://www.openstreetmap.org/?mlat=21.0285&mlon=105.8542#map=17/21.0300/105.8500")
+    check(near(osmPin?.coordinate, 21.0285, 105.8542) && osmPin?.isExactPin == true,
+          "OSM mlat/mlon preferred over #map= viewport")
+
+    let osmMap = MapLinkParser.parse("https://www.openstreetmap.org/#map=16/21.0300/105.8500")
+    check(near(osmMap?.coordinate, 21.0300, 105.8500) && osmMap?.isExactPin == false,
+          "OSM #map= fallback sets isExactPin == false")
+
+    let geoURI = MapLinkParser.parse("geo:21.0285,105.8542?q=21.0285,105.8542(Hanoi+Station)")
+    check(near(geoURI?.coordinate, 21.0285, 105.8542) && geoURI?.isExactPin == true && geoURI?.label == "Hanoi Station",
+          "geo: URI extracts exact pin and label")
+
+    let rawCoord = MapLinkParser.parse("21.0285, 105.8542")
+    check(near(rawCoord?.coordinate, 21.0285, 105.8542) && rawCoord?.isExactPin == true,
+          "Raw decimal coordinates parse as exact pin")
+    check(MapLinkParser.parse("54 Liễu Giai") == nil, "House-number address rejected by MapLinkParser")
+    check(MapLinkParser.parse("12, 34") == nil, "Integer pair without decimal rejected by MapLinkParser")
+    check(MapLinkParser.parse("99.5, 200.1") == nil, "Out-of-range coordinates rejected by MapLinkParser")
+    check(MapLinkParser.parse("https://example.com/article") == nil, "Unrecognized web URL rejected by MapLinkParser")
+
+    let openAction = MapLinkParser.parseAppURL(
+        URL(string: "pebbleopennav://open?url=https%3A%2F%2Fmaps.app.goo.gl%2Fabc123")!
+    )
+    check(openAction == .openLink("https://maps.app.goo.gl/abc123", startImmediately: false),
+          "pebbleopennav://open parses link with startImmediately == false")
+    let routeAction = MapLinkParser.parseAppURL(
+        URL(string: "pebbleopennav://route?lat=21.0285&lon=105.8542&name=Home&go=1")!
+    )
+    check(routeAction == .routeCoordinate(Coordinate(lat: 21.0285, lon: 105.8542), name: "Home", startImmediately: true),
+          "pebbleopennav://route parses coordinate, name, and go=1")
+    check(MapLinkParser.parseAppURL(URL(string: "pebbleopennav://stop")!) == .stopNavigation,
+          "pebbleopennav://stop parses as stopNavigation")
+
     print(failures == 0 ? "alpha-check OK" : "alpha-check FAILED (\(failures))")
     exit(failures == 0 ? 0 : 1)
 }

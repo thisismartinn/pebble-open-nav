@@ -5,6 +5,7 @@ import Foundation
 public enum OpenMapServices {
     public static var valhallaURL = URL(string: "https://valhalla1.openstreetmap.de/route")!
     public static var photonURL = URL(string: "https://photon.komoot.io/api/")!
+    public static var photonReverseURL = URL(string: "https://photon.komoot.io/reverse")!
 
     public enum Costing: String, CaseIterable, Sendable {
         case motorbike = "motor_scooter"
@@ -174,17 +175,35 @@ public enum OpenMapServices {
         components.queryItems = items
         let (data, _) = try await URLSession.shared.data(from: components.url!)
         let result = try JSONDecoder().decode(PhotonResponse.self, from: data)
-        return result.features.compactMap { f in
-            guard f.geometry.coordinates.count == 2 else { return nil }
-            let p = f.properties
-            let street = [p.housenumber, p.street].compactMap { $0 }.joined(separator: " ")
-            let detail = [street, p.district, p.city, p.country]
-                .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ", ")
-            return Place(name: p.name ?? (street.isEmpty ? String(localized: "Unnamed place") : street),
-                         detail: detail,
-                         coordinate: Coordinate(lat: f.geometry.coordinates[1],
-                                                lon: f.geometry.coordinates[0]))
-        }
+        return result.features.compactMap(place(from:))
+    }
+
+    /// Best-effort reverse lookup of a coordinate via Photon (OpenStreetMap).
+    public static func reverseGeocode(_ coordinate: Coordinate) async throws -> Place? {
+        var components = URLComponents(url: photonReverseURL, resolvingAgainstBaseURL: false)!
+        components.queryItems = [
+            URLQueryItem(name: "lat", value: String(coordinate.lat)),
+            URLQueryItem(name: "lon", value: String(coordinate.lon)),
+            URLQueryItem(name: "limit", value: "1"),
+        ]
+        var request = URLRequest(url: components.url!)
+        request.timeoutInterval = 6
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard (response as? HTTPURLResponse)?.statusCode == 200 else { return nil }
+        let result = try JSONDecoder().decode(PhotonResponse.self, from: data)
+        return result.features.first.flatMap(place(from:))
+    }
+
+    private static func place(from f: PhotonResponse.Feature) -> Place? {
+        guard f.geometry.coordinates.count == 2 else { return nil }
+        let p = f.properties
+        let street = [p.housenumber, p.street].compactMap { $0 }.joined(separator: " ")
+        let detail = [street, p.district, p.city, p.country]
+            .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ", ")
+        return Place(name: p.name ?? (street.isEmpty ? String(localized: "Unnamed place") : street),
+                     detail: detail,
+                     coordinate: Coordinate(lat: f.geometry.coordinates[1],
+                                            lon: f.geometry.coordinates[0]))
     }
 }
 

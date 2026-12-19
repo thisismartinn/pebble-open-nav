@@ -119,3 +119,15 @@
 "Exact" = "Exact";
 "+5 km/h" = "+5 km/h";
 "+10 km/h" = "+10 km/h";
+"Show All (%lld)" = "Show All (%lld)";
+"Show Fewer" = "Show Fewer";
+"Clear Recent Destinations?" = "Clear Recent Destinations?";
+"Clear All" = "Clear All";
+"Opening link…" = "Opening link…";
+"Open Map Link" = "Open Map Link";
+"Open Copied Map Link" = "Open Copied Map Link";
+"Dismiss" = "Dismiss";
+"Shared Location" = "Shared Location";
+"Approximate Area" = "Approximate Area";
+"Couldn't read a location from this link." = "Couldn't read a location from this link.";
+

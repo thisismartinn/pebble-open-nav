@@ -30,6 +30,9 @@ targets:
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         UILaunchScreen: {}
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        CFBundleURLTypes:
+          - CFBundleURLName: local.pebblenav.navtest
+            CFBundleURLSchemes: [pebbleopennav]
         # GPS keeps running while locked during a trip; that also keeps the
         # 127.0.0.1 server the Pebble watchapp polls alive.
         UIBackgroundModes: [location]

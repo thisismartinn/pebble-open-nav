@@ -8,8 +8,8 @@ import UIKit
 /// uses stock SwiftUI components, SF Symbols and system text styles, so it
 /// follows Dynamic Type, Dark Mode and the system accent colour.
 struct ContentView: View {
-    @StateObject private var nav = NavigationController()
-    @StateObject private var search = SearchModel()
+    @ObservedObject private var nav = AppCoordinator.shared.nav
+    @ObservedObject private var search = AppCoordinator.shared.search
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.colorScheme) private var colorScheme
     @State private var camera: MapCameraPosition = .userLocation(fallback: .automatic)
@@ -113,6 +113,9 @@ struct ContentView: View {
                     Marker(nav.destinationName ?? String(localized: "Destination"), coordinate: end.location2D)
                 }
             }
+            if let card = search.card, search.selectedFeature == nil {
+                Marker(card.name, coordinate: card.coordinate)
+            }
         }
         .mapStyle(.standard(pointsOfInterest: .all, showsTraffic: true))
         .mapFeatureSelectionDisabled { feature in
@@ -127,6 +130,13 @@ struct ContentView: View {
             search.show(feature)
             if feature != nil, detent == .large { detent = .medium }
         }
+        .onChange(of: search.card?.id) { _, _ in
+            if let card = search.card, !card.isFromMapFeature {
+                camera = .region(MKCoordinateRegion(center: card.coordinate,
+                                                    latitudinalMeters: 800, longitudinalMeters: 800))
+                detent = .medium
+            }
+        }
         .onReceive(nav.$location) { search.near = $0 }
     }
 }
@@ -139,15 +149,23 @@ private struct TripSheet: View {
     @Binding var showsMapData: Bool
     @FocusState private var searchFocused: Bool
     @Environment(\.openURL) private var openURL
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var showAllRecents = false
+    @State private var confirmClearRecents = false
+    @State private var hasClipboardURL = false
+    @State private var dismissedClipboardChange = -1
 
     var body: some View {
         NavigationStack {
             Group {
-                switch nav.phase {
-                case .idle:
-                    if let card = search.card { placeCard(card) } else { searchList }
-                case .routing: routingList
-                case .navigating: guidanceList
+                if let card = search.card {
+                    placeCard(card)
+                } else {
+                    switch nav.phase {
+                    case .idle: searchList
+                    case .routing: routingList
+                    case .navigating: guidanceList
+                    }
                 }
             }
             .navigationTitle(title)
@@ -159,6 +177,21 @@ private struct TripSheet: View {
         .onChange(of: detent) { _, detent in
             if detent != .large { searchFocused = false }
         }
+        .onAppear {
+            #if os(iOS)
+            refreshClipboard()
+            #endif
+        }
+        .onChange(of: scenePhase) { _, phase in
+            #if os(iOS)
+            if phase == .active { refreshClipboard() }
+            #endif
+        }
+        .onChange(of: nav.phase) { _, phase in
+            #if os(iOS)
+            if phase == .idle { refreshClipboard() } else { hasClipboardURL = false }
+            #endif
+        }
         // Alerts must come from the sheet: the view under a presented sheet can't show one.
         .alert("Something Went Wrong", isPresented: Binding(
             get: { nav.errorMessage != nil || search.errorMessage != nil },
@@ -168,6 +201,13 @@ private struct TripSheet: View {
         } message: {
             Text(nav.errorMessage ?? search.errorMessage ?? "")
         }
+        .confirmationDialog("Clear Recent Destinations?", isPresented: $confirmClearRecents, titleVisibility: .visible) {
+            Button("Clear All", role: .destructive) {
+                nav.clearRecents()
+                showAllRecents = false
+            }
+            Button("Cancel", role: .cancel) {}
+        }
         // From the sheet, like the alerts: the view under a presented sheet can't present.
         .sheet(isPresented: $showsMapData) {
             MapDataSheet()
@@ -176,6 +216,7 @@ private struct TripSheet: View {
 
     /// Idle has no title, like Maps: the search field heads the sheet.
     private var title: String {
+        if search.card != nil { return "" }
         switch nav.phase {
         case .routing, .navigating: nav.destinationName ?? String(localized: "Route")
         case .idle: ""
@@ -186,7 +227,40 @@ private struct TripSheet: View {
 
     private var searchList: some View {
         List {
-            if search.searching {
+            if search.resolvingLink {
+                Section {
+                    Label {
+                        Text("Opening link…")
+                    } icon: {
+                        ProgressView()
+                    }
+                }
+            } else if let parsed = search.detectedMapInput {
+                Section {
+                    Button {
+                        let raw = search.query
+                        searchFocused = false
+                        Task { _ = await search.openMapLink(raw) }
+                    } label: {
+                        Label {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Open Map Link")
+                                    .fontWeight(.semibold)
+                                if let detail = mapInputSubtitle(parsed) {
+                                    Text(detail)
+                                        .font(.subheadline)
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                }
+                            }
+                        } icon: {
+                            Image(systemName: "link.circle.fill")
+                                .foregroundStyle(.tint)
+                        }
+                    }
+                    .tint(.primary)
+                }
+            } else if search.searching {
                 ProgressView().frame(maxWidth: .infinity)
             } else if search.showsResults {
                 if !search.results.isEmpty {
@@ -197,6 +271,35 @@ private struct TripSheet: View {
                     ContentUnavailableView.search(text: searched)
                 }
             } else {
+                #if os(iOS)
+                if search.query.isEmpty, hasClipboardURL {
+                    Section {
+                        HStack(spacing: 12) {
+                            Button {
+                                let pb = UIPasteboard.general
+                                dismissedClipboardChange = pb.changeCount
+                                hasClipboardURL = false
+                                guard let raw = pb.string ?? pb.url?.absoluteString, !raw.isEmpty else {
+                                    search.errorMessage = String(localized: "Couldn't read a location from this link.")
+                                    return
+                                }
+                                Task { _ = await search.openMapLink(raw) }
+                            } label: {
+                                Label("Open Copied Map Link", systemImage: "doc.on.clipboard")
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                            .tint(.primary)
+                            Button("Dismiss", systemImage: "xmark") {
+                                dismissedClipboardChange = UIPasteboard.general.changeCount
+                                hasClipboardURL = false
+                            }
+                            .labelStyle(.iconOnly)
+                            .foregroundStyle(.secondary)
+                            .buttonStyle(.borderless)
+                        }
+                    }
+                }
+                #endif
                 if !search.suggestions.isEmpty {
                     Section {
                         ForEach(search.suggestions, id: \.self) { suggestion in
@@ -215,8 +318,9 @@ private struct TripSheet: View {
                 }
                 addressSection
                 if search.query.isEmpty, !nav.recents.isEmpty {
-                    Section("Recent") {
-                        ForEach(nav.recents) { recent in
+                    let visible = showAllRecents ? nav.recents : Array(nav.recents.prefix(3))
+                    Section {
+                        ForEach(visible) { recent in
                             Button {
                                 search.reset()
                                 nav.start(to: recent.place)
@@ -236,6 +340,32 @@ private struct TripSheet: View {
                                 }
                             }
                             .tint(.primary)
+                        }
+                        .onDelete { offsets in
+                            nav.removeRecents(at: offsets)
+                            if nav.recents.count <= 3 { showAllRecents = false }
+                        }
+                        if nav.recents.count > 3 {
+                            Button {
+                                withAnimation(.smooth) { showAllRecents.toggle() }
+                            } label: {
+                                Label(
+                                    showAllRecents
+                                        ? String(localized: "Show Fewer")
+                                        : String(localized: "Show All (\(nav.recents.count))"),
+                                    systemImage: showAllRecents ? "chevron.up" : "chevron.down"
+                                )
+                                .foregroundStyle(.secondary)
+                            }
+                        }
+                    } header: {
+                        HStack {
+                            Text("Recent")
+                            Spacer()
+                            Button("Clear") { confirmClearRecents = true }
+                                .font(.footnote)
+                                .textCase(nil)
+                                .foregroundStyle(.tint)
                         }
                     }
                 }
@@ -269,6 +399,36 @@ private struct TripSheet: View {
             if active { detent = .large }
         }
     }
+
+    private func mapInputSubtitle(_ parsed: ParsedMapLink) -> String? {
+        if let label = parsed.label, !label.isEmpty { return label }
+        if let coord = parsed.coordinate { return String(format: "%.5f, %.5f", coord.lat, coord.lon) }
+        return parsed.shortURL?.host
+    }
+
+    #if os(iOS)
+    private func refreshClipboard() {
+        guard nav.phase == .idle else {
+            hasClipboardURL = false
+            return
+        }
+        let pb = UIPasteboard.general
+        let currentChange = pb.changeCount
+        let dismissed = dismissedClipboardChange
+        guard currentChange != dismissed, pb.hasURLs || pb.hasStrings else {
+            hasClipboardURL = false
+            return
+        }
+        pb.detectPatterns(for: [.probableWebURL]) { result in
+            let hasWebURL = (try? result.get().contains(.probableWebURL)) ?? false
+            Task { @MainActor in
+                guard UIPasteboard.general.changeCount == currentChange,
+                      currentChange != dismissed else { return }
+                hasClipboardURL = hasWebURL
+            }
+        }
+    }
+    #endif
 
     /// Photon results for a query that starts with a house number.
     @ViewBuilder private var addressSection: some View {

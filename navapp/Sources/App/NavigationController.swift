@@ -24,8 +24,8 @@ enum WatchTheme: String, CaseIterable, Identifiable {
     var id: String { rawValue }
 }
 
-/// Recent destination stored locally in UserDefaults (at most 4 entries).
-struct RecentDestination: Codable, Identifiable, Equatable {
+/// Recent destination stored locally in UserDefaults (at most 5 entries).
+struct RecentDestination: Codable, Identifiable, Equatable, Sendable {
     var id: String { "\(name)|\(String(format: "%.4f", lat)),\(String(format: "%.4f", lon))" }
     let name: String
     let detail: String
@@ -223,6 +223,8 @@ final class NavigationController: NSObject, ObservableObject {
         if let fix = location, isUsable(fix, maxAge: 10) { routeFrom(fix) }
     }
 
+    static let maxRecents = 5
+
     private func recordRecent(_ place: OpenMapServices.Place) {
         let entry = RecentDestination(name: place.name, detail: place.detail,
                                       lat: place.coordinate.lat, lon: place.coordinate.lon)
@@ -232,8 +234,20 @@ final class NavigationController: NSObject, ObservableObject {
                 ($0.name == entry.name && Coordinate(lat: $0.lat, lon: $0.lon).distance(to: place.coordinate) < 200)
         }
         updated.insert(entry, at: 0)
-        if updated.count > 4 { updated = Array(updated.prefix(4)) }
+        if updated.count > Self.maxRecents { updated = Array(updated.prefix(Self.maxRecents)) }
         recents = updated
+    }
+
+    func removeRecents(at offsets: IndexSet) {
+        var updated = recents
+        for index in offsets.sorted(by: >) where updated.indices.contains(index) {
+            updated.remove(at: index)
+        }
+        recents = updated
+    }
+
+    func clearRecents() {
+        recents = []
     }
 
     /// Cancels a trip that is still finding its route.
