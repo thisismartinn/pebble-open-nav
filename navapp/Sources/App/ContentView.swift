@@ -450,11 +450,13 @@ private struct TripSheet: View {
             hasClipboardURL = false
             return
         }
-        Task { @MainActor in
-            let patterns = try? await UIPasteboard.general.detectPatterns(for: [.probableWebURL])
-            guard UIPasteboard.general.changeCount == currentChange,
-                  currentChange != dismissed else { return }
-            hasClipboardURL = patterns?.contains(.probableWebURL) ?? false
+        pb.detectPatterns(for: [.probableWebURL]) { result in
+            let hasWebURL = (try? result.get().contains(.probableWebURL)) ?? false
+            Task { @MainActor in
+                guard UIPasteboard.general.changeCount == currentChange,
+                      currentChange != dismissed else { return }
+                hasClipboardURL = hasWebURL
+            }
         }
     }
     #endif
