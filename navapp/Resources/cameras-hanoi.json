@@ -1,0 +1,76 @@
+{
+ "generated": "2026-12-14T18:55:44+00:00",
+ "bbox": [
+  20.9,
+  105.6,
+  21.25,
+  106.1
+ ],
+ "source": "OpenStreetMap via Overpass API (ODbL)",
+ "cameras": [
+  {
+   "id": "osm:node:13536679712",
+   "lat": 20.9155038,
+   "lon": 105.9507918,
+   "kind": "speed",
+   "dir_deg": 330.0,
+   "source": "osm"
+  },
+  {
+   "id": "osm:node:13536679714",
+   "lat": 20.9160432,
+   "lon": 105.9508311,
+   "kind": "speed",
+   "dir_deg": 5.0,
+   "source": "osm"
+  },
+  {
+   "id": "osm:node:13536709046",
+   "lat": 20.9434121,
+   "lon": 106.0007888,
+   "kind": "speed",
+   "dir_deg": 195.0,
+   "source": "osm"
+  },
+  {
+   "id": "osm:node:13536709045",
+   "lat": 20.9434159,
+   "lon": 106.0007871,
+   "kind": "speed",
+   "dir_deg": 270.0,
+   "source": "osm"
+  },
+  {
+   "id": "osm:node:13622013244",
+   "lat": 20.9445136,
+   "lon": 105.9914387,
+   "kind": "speed",
+   "dir_deg": 155.0,
+   "source": "osm"
+  },
+  {
+   "id": "osm:node:13622013243",
+   "lat": 20.9445148,
+   "lon": 105.9914385,
+   "kind": "speed",
+   "dir_deg": 350.0,
+   "source": "osm"
+  },
+  {
+   "id": "osm:node:13622013245",
+   "lat": 20.9445182,
+   "lon": 105.9914401,
+   "kind": "speed",
+   "dir_deg": 25.0,
+   "source": "osm"
+  },
+  {
+   "id": "osm:node:13995843722",
+   "lat": 21.0664671,
+   "lon": 105.9063159,
+   "kind": "speed",
+   "dir_deg": null,
+   "source": "osm"
+  }
+ ]
+}

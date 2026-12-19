@@ -113,6 +113,16 @@ struct ContentView: View {
                     Marker(nav.destinationName ?? String(localized: "Destination"), coordinate: end.location2D)
                 }
             }
+            if nav.phase != .idle {
+                ForEach(nav.routeCameras, id: \.pin.id) { cam in
+                    Annotation("", coordinate: cam.pin.coordinate.location2D) {
+                        Circle()
+                            .fill(.red)
+                            .frame(width: 10, height: 10)
+                            .overlay(Circle().stroke(.white, lineWidth: 1.5))
+                    }
+                }
+            }
             if let card = search.card, search.selectedFeature == nil {
                 Marker(card.name, coordinate: card.coordinate)
             }
@@ -144,6 +154,7 @@ struct ContentView: View {
 private struct TripSheet: View {
     @ObservedObject var nav: NavigationController
     @ObservedObject var search: SearchModel
+    @ObservedObject private var warnings = WarningsStore.shared
     @Binding var detent: PresentationDetent
     @Binding var sheetTop: CGFloat?
     @Binding var showsMapData: Bool
@@ -154,6 +165,7 @@ private struct TripSheet: View {
     @State private var confirmClearRecents = false
     @State private var hasClipboardURL = false
     @State private var dismissedClipboardChange = -1
+    @State private var showsRoadAlerts = false
 
     var body: some View {
         NavigationStack {
@@ -212,6 +224,9 @@ private struct TripSheet: View {
         .sheet(isPresented: $showsMapData) {
             MapDataSheet()
         }
+        .sheet(isPresented: $showsRoadAlerts) {
+            RoadAlertsSheet(nav: nav, store: warnings)
+        }
     }
 
     /// Idle has no title, like Maps: the search field heads the sheet.
@@ -246,6 +261,7 @@ private struct TripSheet: View {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text("Open Map Link")
                                     .fontWeight(.semibold)
+                                    .foregroundStyle(.primary)
                                 if let detail = mapInputSubtitle(parsed) {
                                     Text(detail)
                                         .font(.subheadline)
@@ -255,7 +271,7 @@ private struct TripSheet: View {
                             }
                         } icon: {
                             Image(systemName: "link.circle.fill")
-                                .foregroundStyle(.tint)
+                                .foregroundStyle(.primary)
                         }
                     }
                     .tint(.primary)
@@ -285,8 +301,14 @@ private struct TripSheet: View {
                                 }
                                 Task { _ = await search.openMapLink(raw) }
                             } label: {
-                                Label("Open Copied Map Link", systemImage: "doc.on.clipboard")
-                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                HStack(spacing: 12) {
+                                    Image(systemName: "doc.on.clipboard")
+                                        .foregroundStyle(.primary)
+                                        .frame(width: 24)
+                                    Text("Open Copied Map Link")
+                                        .foregroundStyle(.primary)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                }
                             }
                             .tint(.primary)
                             Button("Dismiss", systemImage: "xmark") {
@@ -294,9 +316,11 @@ private struct TripSheet: View {
                                 hasClipboardURL = false
                             }
                             .labelStyle(.iconOnly)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(.primary.opacity(0.7))
+                            .tint(.primary)
                             .buttonStyle(.borderless)
                         }
+                        .listRowInsets(EdgeInsets(top: 10, leading: 16, bottom: 10, trailing: 14))
                     }
                 }
                 #endif
@@ -349,23 +373,29 @@ private struct TripSheet: View {
                             Button {
                                 withAnimation(.smooth) { showAllRecents.toggle() }
                             } label: {
-                                Label(
-                                    showAllRecents
-                                        ? String(localized: "Show Fewer")
-                                        : String(localized: "Show All (\(nav.recents.count))"),
-                                    systemImage: showAllRecents ? "chevron.up" : "chevron.down"
-                                )
-                                .foregroundStyle(.secondary)
+                                Label {
+                                    Text(
+                                        showAllRecents
+                                            ? String(localized: "Show Fewer")
+                                            : String(localized: "Show All (\(nav.recents.count))")
+                                    )
+                                    .foregroundStyle(.primary.opacity(0.8))
+                                } icon: {
+                                    Image(systemName: showAllRecents ? "chevron.up" : "chevron.down")
+                                        .foregroundStyle(.primary.opacity(0.75))
+                                }
                             }
+                            .tint(.primary)
                         }
                     } header: {
                         HStack {
                             Text("Recent")
                             Spacer()
                             Button("Clear") { confirmClearRecents = true }
-                                .font(.footnote)
+                                .font(.footnote.weight(.medium))
                                 .textCase(nil)
-                                .foregroundStyle(.tint)
+                                .foregroundStyle(.primary.opacity(0.8))
+                                .tint(.primary)
                         }
                     }
                 }
@@ -378,6 +408,7 @@ private struct TripSheet: View {
             watchSection
         }
         .sheetGlassListBackground(detent)
+        .contentMargins(.top, 6, for: .scrollContent)
         // No navigation bar while searching: it would only leave an empty gap above the
         // field, which heads the sheet as in Maps.
         .toolbar(.hidden, for: .navigationBar)
@@ -419,13 +450,11 @@ private struct TripSheet: View {
             hasClipboardURL = false
             return
         }
-        pb.detectPatterns(for: [.probableWebURL]) { result in
-            let hasWebURL = (try? result.get().contains(.probableWebURL)) ?? false
-            Task { @MainActor in
-                guard UIPasteboard.general.changeCount == currentChange,
-                      currentChange != dismissed else { return }
-                hasClipboardURL = hasWebURL
-            }
+        Task { @MainActor in
+            let patterns = try? await UIPasteboard.general.detectPatterns(for: [.probableWebURL])
+            guard UIPasteboard.general.changeCount == currentChange,
+                  currentChange != dismissed else { return }
+            hasClipboardURL = patterns?.contains(.probableWebURL) ?? false
         }
     }
     #endif
@@ -581,6 +610,22 @@ private struct TripSheet: View {
                     Image(systemName: "gauge.with.needle").foregroundStyle(.primary)
                 }
             }
+            Button { showsRoadAlerts = true } label: {
+                HStack {
+                    Label {
+                        Text("Cameras & Signs")
+                    } icon: {
+                        Image(systemName: "video.fill").foregroundStyle(.primary)
+                    }
+                    Spacer()
+                    Text("\(warnings.totalCameraCount)")
+                        .foregroundStyle(.secondary)
+                    Image(systemName: "chevron.right")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .tint(.primary)
             if let log = nav.tripLogURL {
                 ShareLink(item: log) {
                     Label {

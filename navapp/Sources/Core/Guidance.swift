@@ -239,7 +239,7 @@ public final class Guidance {
     /// watch once overspeed has held for `SpeedAlert.sustainedRequiredSeconds`.
     private var speedingTracker = SustainedSpeedingTracker()
     /// Precomputed camera matches along `route` so 1 Hz fixes do not rescan pins x shape.
-    private var matchedCameras: [RouteCameraAlert]
+    public private(set) var matchedCameras: [RouteCameraAlert]
 
     public init(route: Route) {
         self.route = route
@@ -253,6 +253,10 @@ public final class Guidance {
     public func updateCameraPins(_ pins: [CameraPin]) {
         route.cameraPins = pins
         matchedCameras = pins.alerts(on: route)
+    }
+
+    public func updateMatchedCameras(_ alerts: [RouteCameraAlert]) {
+        matchedCameras = alerts
     }
 
     /// - Parameters:
@@ -409,19 +413,23 @@ public final class Guidance {
         let remaining = max(0, route.totalLength - along)
         let arrived = placed && nextIndex == maneuvers.count - 1 && toCorner <= arrivalRadius
 
+        // Alpha-feature: nearest pre-matched camera ahead inside its alert window (if any).
+        let nextCam = matchedCameras.first { cam in
+            cam.alongM > along && CameraAlert.isDue(distanceM: cam.alongM - along,
+                                                    speedKmh: routeSpeed * 3.6,
+                                                    kind: cam.pin.kind)
+        }
         // Alpha-feature: the limit reaches the watch only when sustained
         // overspeed should flash (long merged zones: after the confirmation
-        // window; short zones: immediately). 0 = watch shows no limit.
-        let rawLimit = route.speedLimits.speedLimit(atAlongM: along)
-        let longSegment = route.speedLimits.segmentLengthM(atAlongM: along) >= SpeedAlert.longSegmentMinM
+        // window; short zones: immediately). If OSM lacks a limit on this stretch,
+        // fall back to the approaching camera's embedded speedKmh.
+        let segmentLimit = route.speedLimits.speedLimit(atAlongM: along)
+        let rawLimit = segmentLimit > 0 ? segmentLimit : (nextCam?.pin.speedKmh ?? 0)
+        let longSegment = segmentLimit > 0 && route.speedLimits.segmentLengthM(atAlongM: along) >= SpeedAlert.longSegmentMinM
         speedingTracker.requiredSeconds = longSegment ? SpeedAlert.sustainedRequiredSeconds : 0
         let effectiveLimit = speedingTracker.update(speedKmh: routeSpeed * 3.6, limitKmh: rawLimit,
                                                     marginKmh: speedMarginKmh, at: time)
             ? rawLimit : 0
-        // Alpha-feature: nearest pre-matched camera ahead inside its alert window (if any).
-        let nextCam = matchedCameras.first { cam in
-            cam.alongM > along && CameraAlert.isDue(distanceM: cam.alongM - along, speedKmh: routeSpeed * 3.6)
-        }
         let alertKind = nextCam != nil ? 1 : 0
         let alertDistM = nextCam.map { Int(($0.alongM - along).rounded()) } ?? 0
 

@@ -192,6 +192,64 @@ struct StopNavigationIntent: AppIntent {
     }
 }
 
+struct CameraKindAppEnum: String, AppEnum {
+    case speed
+    case redLight
+    case ai
+    case other
+
+    static var typeDisplayRepresentation: TypeDisplayRepresentation = "Camera Type"
+
+    static var caseDisplayRepresentations: [CameraKindAppEnum: DisplayRepresentation] = [
+        .speed: "Speed",
+        .redLight: "Red Light",
+        .ai: "AI Camera",
+        .other: "Other",
+    ]
+
+    var cameraKind: CameraKind {
+        switch self {
+        case .speed: .speed
+        case .redLight: .redLight
+        case .ai: .ai
+        case .other: .other
+        }
+    }
+}
+
+struct MarkCameraHereIntent: AppIntent {
+    static var title: LocalizedStringResource = "Mark Camera Here"
+    static var description = IntentDescription(
+        "Save a personal enforcement camera pin at your current location."
+    )
+    static var openAppWhenRun: Bool = false
+
+    @Parameter(title: "Camera Type", default: .speed)
+    var cameraType: CameraKindAppEnum
+
+    static var parameterSummary: some ParameterSummary {
+        Summary("Mark \(\.$cameraType) camera here")
+    }
+
+    @MainActor
+    func perform() async throws -> some IntentResult & ProvidesDialog {
+        let nav = AppCoordinator.shared.nav
+        guard let loc = nav.location else {
+            return .result(dialog: "No GPS location yet. Open PebbleOpenNav and try again.")
+        }
+        let heading: Double? = (loc.course >= 0 && loc.courseAccuracy >= 0 && loc.courseAccuracy < 45 && loc.speed >= 1)
+            ? loc.course
+            : nil
+        WarningsStore.shared.addPersonalPin(
+            coordinate: Coordinate(lat: loc.coordinate.latitude, lon: loc.coordinate.longitude),
+            kind: cameraType.cameraKind,
+            headingDeg: heading
+        )
+        nav.refreshActiveRouteWarnings()
+        return .result(dialog: "Saved camera pin.")
+    }
+}
+
 struct PebbleOpenNavShortcuts: AppShortcutsProvider {
     static var appShortcuts: [AppShortcut] {
         AppShortcut(
@@ -211,6 +269,15 @@ struct PebbleOpenNavShortcuts: AppShortcutsProvider {
             ],
             shortTitle: "Open Map Link",
             systemImageName: "link"
+        )
+        AppShortcut(
+            intent: MarkCameraHereIntent(),
+            phrases: [
+                "Mark camera in \(.applicationName)",
+                "Save camera pin in \(.applicationName)",
+            ],
+            shortTitle: "Mark Camera Here",
+            systemImageName: "video.badge.plus"
         )
         AppShortcut(
             intent: StopNavigationIntent(),

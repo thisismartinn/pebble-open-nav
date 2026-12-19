@@ -157,49 +157,166 @@ public struct SustainedSpeedingTracker: Sendable {
     }
 }
 
-/// Enforcement-camera kinds supported by the camera dataset schema.
-public enum CameraKind: String, Decodable, Sendable, CaseIterable {
-    case speed, redLightSpeed, enforcement, busLane, hov
-    case phoneUse, followingDistance, noise, dummy, other
+/// Enforcement-camera kinds supported by PebbleOpenNav and g-navigation datasets.
+public enum CameraKind: String, Codable, Sendable, CaseIterable {
+    case speed, redLight, redLightSpeed, ai, enforcement, busLane, hov
+    case phoneUse, seatbelt, followingDistance, noise, dummy, other
+
+    /// Case-insensitive wire parser accepting both camelCase and snake_case aliases.
+    public static func fromWire(_ raw: String) -> CameraKind {
+        switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "speed", "speed_camera", "speedcamera": return .speed
+        case "red_light", "redlight", "red_light_camera": return .redLight
+        case "red_light_speed", "redlightspeed": return .redLightSpeed
+        case "ai", "ai_camera", "aicamera": return .ai
+        case "enforcement": return .enforcement
+        case "bus_lane", "buslane": return .busLane
+        case "hov": return .hov
+        case "mobile_phone", "mobilephone", "phone_use", "phoneuse": return .phoneUse
+        case "seatbelt", "seat_belt": return .seatbelt
+        case "following_distance", "followingdistance": return .followingDistance
+        case "noise": return .noise
+        case "dummy": return .dummy
+        default: return .other
+        }
+    }
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.singleValueContainer()
         let raw = try container.decode(String.self)
-        self = CameraKind(rawValue: raw) ?? .other
+        self = Self.fromWire(raw)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(rawValue)
     }
 }
 
 public enum CameraAlert {
-    /// Warn about 15 seconds of riding ahead, clamped to 150...500 m.
-    public static func alertDistanceM(speedKmh: Double) -> Double {
-        min(500, max(150, speedKmh / 3.6 * 15))
+    /// Warn ahead of a camera. Speed cameras use a slightly longer reaction window
+    /// (~18 s, clamped 250...600 m); other kinds use ~15 s clamped 150...500 m.
+    public static func alertDistanceM(speedKmh: Double, kind: CameraKind = .other) -> Double {
+        if kind == .speed {
+            return min(600, max(250, speedKmh / 3.6 * 18))
+        }
+        return min(500, max(150, speedKmh / 3.6 * 15))
     }
 
     /// Due inside the alert distance ahead of the camera.
-    public static func isDue(distanceM: Double, speedKmh: Double, speeding: Bool = false) -> Bool {
+    public static func isDue(distanceM: Double, speedKmh: Double, speeding: Bool = false,
+                             kind: CameraKind = .other) -> Bool {
         let _ = speeding
         guard distanceM >= 0 else { return false }
-        return distanceM <= alertDistanceM(speedKmh: speedKmh)
+        return distanceM <= alertDistanceM(speedKmh: speedKmh, kind: kind)
     }
 }
 
-// MARK: - Camera dataset (spike: tools/camera-dataset/build_camera_dataset.py)
+// MARK: - Camera dataset (compatible with tools/camera-dataset and g-navigation packs)
 
-/// One enforcement camera from a dataset file (`cameras-hanoi.json` schema:
-/// id, lat, lon, kind, dir_deg, source). Personal pins/imports use the same shape.
-public struct CameraPin: Decodable, Sendable, Equatable {
+/// One enforcement camera from a dataset file (`cameras-hanoi.json` or g-navigation
+/// `WarningDataset` v1), personal pin, or imported pack.
+public struct CameraPin: Codable, Identifiable, Sendable, Equatable {
     public let id: String
     public let lat: Double
     public let lon: Double
     public let kind: CameraKind
     public let dirDeg: Double?
     public let source: String
+    /// Optional posted speed limit enforced by this camera (1...300 km/h).
+    public let speedKmh: Int?
 
     public var coordinate: Coordinate { Coordinate(lat: lat, lon: lon) }
 
-    enum CodingKeys: String, CodingKey {
-        case id, lat, lon, kind, source
-        case dirDeg = "dir_deg"
+    public init(id: String, lat: Double, lon: Double, kind: CameraKind,
+                dirDeg: Double?, source: String, speedKmh: Int? = nil) {
+        self.id = id
+        self.lat = lat
+        self.lon = lon
+        self.kind = kind
+        self.dirDeg = dirDeg
+        self.source = source
+        self.speedKmh = speedKmh.flatMap { (1...300).contains($0) ? $0 : nil }
+    }
+
+    private enum AnyKey: CodingKey {
+        case id, camera_id
+        case lat, latitude
+        case lon, lng, longitude
+        case kind, camera_kind, type
+        case dir_deg, headingDegrees, heading_degrees, heading_deg, heading
+        case speedKmh, speed_kmh, kmh
+        case source, origin
+    }
+
+    private static func decodeDouble(from container: KeyedDecodingContainer<AnyKey>, keys: [AnyKey]) -> Double? {
+        for key in keys {
+            if let v = try? container.decodeIfPresent(Double.self, forKey: key), v.isFinite {
+                return v
+            }
+            if let s = try? container.decodeIfPresent(String.self, forKey: key),
+               let v = Double(s.trimmingCharacters(in: .whitespaces)), v.isFinite {
+                return v
+            }
+        }
+        return nil
+    }
+
+    private static func decodeInt(from container: KeyedDecodingContainer<AnyKey>, keys: [AnyKey]) -> Int? {
+        for key in keys {
+            if let v = try? container.decodeIfPresent(Int.self, forKey: key) {
+                return v
+            }
+            if let d = try? container.decodeIfPresent(Double.self, forKey: key), d.isFinite {
+                return Int(d.rounded())
+            }
+            if let s = try? container.decodeIfPresent(String.self, forKey: key),
+               let v = Int(s.trimmingCharacters(in: .whitespaces)) {
+                return v
+            }
+        }
+        return nil
+    }
+
+    private static func decodeString(from container: KeyedDecodingContainer<AnyKey>, keys: [AnyKey]) -> String? {
+        for key in keys {
+            if let v = try? container.decodeIfPresent(String.self, forKey: key) {
+                let t = v.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !t.isEmpty { return t }
+            }
+        }
+        return nil
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: AnyKey.self)
+        guard let lat = Self.decodeDouble(from: c, keys: [.lat, .latitude]),
+              let lon = Self.decodeDouble(from: c, keys: [.lon, .lng, .longitude]),
+              (-90...90).contains(lat), (-180...180).contains(lon) else {
+            throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath,
+                                                    debugDescription: "Invalid camera coordinate"))
+        }
+        let rawKind = Self.decodeString(from: c, keys: [.kind, .camera_kind, .type]) ?? "other"
+        let id = Self.decodeString(from: c, keys: [.id, .camera_id])
+            ?? String(format: "cam:%.5f,%.5f", lat, lon)
+        let dir = Self.decodeDouble(from: c, keys: [.dir_deg, .headingDegrees, .heading_degrees, .heading_deg, .heading])
+            .flatMap { (0...360).contains($0) ? $0 : nil }
+        let speed = Self.decodeInt(from: c, keys: [.speedKmh, .speed_kmh, .kmh])
+            .flatMap { (1...300).contains($0) ? $0 : nil }
+        let source = Self.decodeString(from: c, keys: [.source, .origin]) ?? "imported"
+        self.init(id: id, lat: lat, lon: lon, kind: CameraKind.fromWire(rawKind),
+                  dirDeg: dir, source: source, speedKmh: speed)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: AnyKey.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(lat, forKey: .lat)
+        try c.encode(lon, forKey: .lon)
+        try c.encode(kind.rawValue, forKey: .kind)
+        try c.encodeIfPresent(dirDeg, forKey: .dir_deg)
+        try c.encodeIfPresent(speedKmh, forKey: .speed_kmh)
+        try c.encode(source, forKey: .source)
     }
 }
 
@@ -208,6 +325,12 @@ public struct RouteCameraAlert: Sendable, Equatable {
     public let pin: CameraPin
     public let alongM: Double
     public let distanceFromRouteM: Double
+
+    public init(pin: CameraPin, alongM: Double, distanceFromRouteM: Double) {
+        self.pin = pin
+        self.alongM = alongM
+        self.distanceFromRouteM = distanceFromRouteM
+    }
 }
 
 /// The dataset file format (`tools/camera-dataset/cameras-hanoi.json`).
@@ -220,11 +343,12 @@ public struct CameraDataset: Decodable, Sendable {
 
 extension Array where Element == CameraPin {
     /// Pins near `route`, in route order. A pin matches when a route segment snaps
-    /// within `maxDistanceM` of it AND — when the pin carries a direction — that
-    /// segment's bearing is within `directionToleranceDeg` (so opposite carriageways
-    /// on a divided road don't mask the rider's own carriageway).
-    public func alerts(on route: Route, maxDistanceM: Double = 50,
-                       directionToleranceDeg: Double = 45) -> [RouteCameraAlert] {
+    /// within `maxDistanceM` (default 30 m to ignore parallel frontage roads) AND —
+    /// when the pin carries a direction — that segment's bearing is within
+    /// `directionToleranceDeg` (default 60°, checked per segment so opposite
+    /// carriageways on a divided road don't mask the rider's own carriageway).
+    public func alerts(on route: Route, maxDistanceM: Double = 30,
+                       directionToleranceDeg: Double = 60) -> [RouteCameraAlert] {
         let shape = route.shape, cum = route.cumulative
         guard shape.count >= 2 else { return [] }
         var out: [RouteCameraAlert] = []

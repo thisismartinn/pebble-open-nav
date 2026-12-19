@@ -486,6 +486,100 @@ if alphaCheck {
     check(MapLinkParser.parseAppURL(URL(string: "pebbleopennav://stop")!) == .stopNavigation,
           "pebbleopennav://stop parses as stopNavigation")
 
+    // 9. RoadWarnings (g-navigation compatible): gzip, GeoJSON/CSV, dedupe, 30 m lateral, motorbike cap, camera speedKmh fallback.
+    let gzBytes: [UInt8] = [
+        31, 139, 8, 0, 0, 0, 0, 0, 2, 3, 125, 142, 193, 10, 130, 64, 16, 134, 223, 101, 206, 42, 171, 36,
+        212, 94, 213, 131, 164, 24, 229, 37, 66, 98, 201, 97, 93, 82, 139, 93, 219, 131, 226, 187, 55, 25,
+        68, 135, 232, 54, 255, 204, 247, 127, 204, 4, 22, 181, 81, 183, 30, 184, 239, 128, 70, 171, 222, 1,
+        6, 52, 131, 43, 71, 112, 224, 34, 58, 212, 194, 0, 63, 77, 160, 106, 58, 201, 209, 245, 105, 223,
+        138, 1, 120, 224, 123, 140, 198, 165, 207, 66, 111, 205, 66, 7, 174, 170, 127, 97, 66, 17, 212,
+        160, 168, 85, 47, 99, 148, 26, 145, 28, 27, 162, 205, 29, 177, 222, 118, 13, 240, 144, 205, 21,
+        101, 37, 251, 47, 189, 249, 99, 15, 62, 246, 195, 46, 73, 226, 115, 150, 230, 105, 73, 180, 21,
+        237, 3, 23, 229, 138, 10, 22, 27, 117, 105, 145, 168, 188, 40, 139, 125, 116, 140, 178, 228, 231,
+        47, 115, 53, 63, 1, 181, 217, 168, 217, 1, 1, 0, 0,
+    ]
+    let gzDataset = try? WarningDataset.parse(data: Data(gzBytes))
+    check(gzDataset?.revision == "test-gz"
+          && gzDataset?.cameras.count == 1
+          && gzDataset?.cameras[0].kind == .ai
+          && gzDataset?.cameras[0].speedKmh == 50
+          && gzDataset?.signs.count == 1
+          && gzDataset?.signs[0].kind == .speedLimit
+          && gzDataset?.signs[0].valueKmh == 40
+          && gzDataset?.signs[0].vehicle == .motorcycle,
+          "WarningDataset.parse decompresses real RFC 1952 .json.gz pack (got \(String(describing: gzDataset)))")
+
+    let geoJSON = Data(#"""
+    {"type":"FeatureCollection","features":[
+      {"type":"Feature","geometry":{"type":"Point","coordinates":[105.805,21.0]},"properties":{"kind":"red_light","heading":90,"speed_kmh":50}},
+      {"type":"Feature","geometry":{"type":"Point","coordinates":[999,21.0]},"properties":{"kind":"speed"}}
+    ]}
+    """#.utf8)
+    let geoParsed = try? WarningDataset.parse(data: geoJSON)
+    check(geoParsed?.cameras.count == 1 && geoParsed?.cameras[0].kind == .redLight && geoParsed?.cameras[0].speedKmh == 50,
+          "WarningDataset.parse reads GeoJSON FeatureCollection and skips malformed rows")
+
+    let csvData = Data("# comment\nlat,lon,kind,dir_deg,speed_kmh\n21.0,105.805,speed,90,60\nbad,row\n".utf8)
+    let csvParsed = try? WarningDataset.parse(data: csvData)
+    check(csvParsed?.cameras.count == 1 && csvParsed?.cameras[0].kind == .speed && csvParsed?.cameras[0].speedKmh == 60,
+          "WarningDataset.parse reads CSV camera rows and skips header/malformed rows")
+
+    let resolveRoute = Route(shape: [Coordinate(lat: 21.0, lon: 105.80), Coordinate(lat: 21.0, lon: 105.82)],
+                             maneuvers: [
+                                 ValhallaManeuver(type: 1, instruction: "Start", verbalTransitionAlertInstruction: nil, streetNames: nil, beginStreetNames: nil, roundaboutExitCount: nil, beginShapeIndex: 0, endShapeIndex: 0, length: 0, time: 0),
+                                 ValhallaManeuver(type: 4, instruction: "Arrive", verbalTransitionAlertInstruction: nil, streetNames: nil, beginStreetNames: nil, roundaboutExitCount: nil, beginShapeIndex: 1, endShapeIndex: 1, length: 2, time: 180),
+                             ], totalTime: 180)
+    let resolveDS = WarningDataset(
+        revision: "r1",
+        source: "test",
+        cameras: [
+            // Duplicate speed camera near the CAMERA sign below (should win because personal + speedKmh).
+            CameraPin(id: "personal:1", lat: 21.0, lon: 105.8051, kind: .speed, dirDeg: 90, source: "personal", speedKmh: 50),
+            // Parallel frontage road camera ~40 m north (must be rejected by 30 m limit).
+            CameraPin(id: "frontage:1", lat: 21.00036, lon: 105.808, kind: .speed, dirDeg: 90, source: "osm"),
+        ],
+        signs: [
+            RoadSign(id: "cam-sign", lat: 21.0, lon: 105.8050, kind: .camera, valueKmh: 50, cameraKind: .speed, vehicle: .all, dirDeg: 90),
+            RoadSign(id: "lim-moto", lat: 21.0, lon: 105.8020, kind: .speedLimit, valueKmh: 40, vehicle: .motorcycle, dirDeg: 90),
+            RoadSign(id: "lim-car", lat: 21.0, lon: 105.8025, kind: .speedLimit, valueKmh: 80, vehicle: .car, dirDeg: 90),
+            RoadSign(id: "lim-end", lat: 21.0, lon: 105.8100, kind: .speedLimitEnd, vehicle: .all, dirDeg: 90),
+        ]
+    )
+    let motoResolved = WarningResolver.resolve(dataset: resolveDS, on: resolveRoute, costing: .motorbike)
+    check(motoResolved.cameras.count == 1 && motoResolved.cameras[0].pin.id == "personal:1",
+          "WarningResolver dedupes CAMERA sign + personal pin and drops 40 m frontage-road pin (got \(motoResolved.cameras.map(\.pin.id)))")
+    check(motoResolved.supplementalLimits.count == 1 && motoResolved.supplementalLimits[0].limitKmh == 40,
+          "WarningResolver derives motorcycle SPEED_LIMIT span bounded by SPEED_LIMIT_END (got \(motoResolved.supplementalLimits))")
+
+    let carResolved = WarningResolver.resolve(dataset: resolveDS, on: resolveRoute, costing: .car)
+    check(carResolved.supplementalLimits.count == 1 && carResolved.supplementalLimits[0].limitKmh == 80,
+          "WarningResolver applies CAR vehicle scope filter")
+
+    let baseSpans = [
+        SpeedLimitSegment(startM: 0, endM: 1000, limitKmh: 80),
+        SpeedLimitSegment(startM: 1000, endM: 2000, limitKmh: 90),
+        SpeedLimitSegment(startM: 2000, endM: 3000, limitKmh: 50),
+    ]
+    let motoCapped = WarningResolver.effectiveSpeedLimits(base: baseSpans, supplemental: [], costing: .motorbike)
+    check(motoCapped.speedLimit(atAlongM: 500) == 60
+          && motoCapped.speedLimit(atAlongM: 1500) == 70
+          && motoCapped.speedLimit(atAlongM: 2500) == 50,
+          "Vietnam motorbike speed cap maps 80->60, 90->70, 50->50")
+    let carUncapped = WarningResolver.effectiveSpeedLimits(base: baseSpans, supplemental: [], costing: .car)
+    check(carUncapped.speedLimit(atAlongM: 500) == 80, "Car costing keeps 80 km/h uncapped")
+
+    check(CameraAlert.alertDistanceM(speedKmh: 30, kind: .speed) == 250
+          && CameraAlert.alertDistanceM(speedKmh: 120, kind: .speed) == 600,
+          "Speed cameras use longer 250...600 m lead window")
+
+    // Guidance falls back to approaching camera's speedKmh when route.speedLimits is empty.
+    var camSpeedRoute = resolveRoute
+    camSpeedRoute.cameraPins = [CameraPin(id: "cam:50", lat: 21.0, lon: 105.802, kind: .speed, dirDeg: 90, source: "test", speedKmh: 50)]
+    let camGuidance = Guidance(route: camSpeedRoute)
+    let camUpdate = camGuidance.update(Coordinate(lat: 21.0, lon: 105.8002), accuracy: 5, course: 90, speed: 60 / 3.6, time: at(200))
+    check(camUpdate?.alertKind == 1 && camUpdate?.speedLimitKmh == 50,
+          "Guidance falls back to approaching camera speedKmh (got alert=\(camUpdate?.alertKind ?? -1), limit=\(camUpdate?.speedLimitKmh ?? -1))")
+
     print(failures == 0 ? "alpha-check OK" : "alpha-check FAILED (\(failures))")
     exit(failures == 0 ? 0 : 1)
 }

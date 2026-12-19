@@ -117,6 +117,7 @@ final class NavigationController: NSObject, ObservableObject {
     }
     /// The watch link has been down for a few seconds; the footer says it's reconnecting.
     @Published var serverProblem = false
+    @Published private(set) var routeCameras: [RouteCameraAlert] = []
     private var serverProblemTask: Task<Void, Never>?
 
     private let manager = CLLocationManager()
@@ -124,6 +125,10 @@ final class NavigationController: NSObject, ObservableObject {
     private var guidance: Guidance?
     private var tripLog: TripLog?
     private var destination: OpenMapServices.Place?
+    private var routeBaseLimits: [SpeedLimitSegment] = []
+    private var routeSupplementalLimits: [SpeedLimitSegment] = []
+    private var routeVehicleCapKmh: Int?
+    private var activeCosting: OpenMapServices.Costing = .motorbike
     /// Roads the rider turned down this trip, kept off reroutes: on each
     /// one, a point 40 m on along the route they left. The latest five.
     private var avoiding: [Coordinate] = []
@@ -179,6 +184,7 @@ final class NavigationController: NSObject, ObservableObject {
     func appBecameActive() {
         server.restart()  // the socket may have died while the app was suspended
         refreshAccuracy()
+        WarningsStore.shared.updatePackIfDue()
         if phase == .idle { requestLocation() }
     }
 
@@ -255,6 +261,10 @@ final class NavigationController: NSObject, ObservableObject {
         tripID = nil
         destination = nil
         destinationName = nil
+        routeCameras = []
+        routeBaseLimits = []
+        routeSupplementalLimits = []
+        routeVehicleCapKmh = nil
         awaitingFix = false
         phase = .idle
         publish(.idle)
@@ -266,6 +276,26 @@ final class NavigationController: NSObject, ObservableObject {
 
     func stop() {
         finish(arrived: false)
+    }
+
+    func refreshActiveRouteWarnings() {
+        guard phase == .navigating, let activeRoute = route, let activeGuidance = guidance,
+              activeCosting != .walk && activeCosting != .bicycle else { return }
+        let ds = WarningsStore.shared.dataset(for: activeRoute.shape)
+        let resolved = WarningResolver.resolve(dataset: ds, on: activeRoute, costing: activeCosting)
+        routeSupplementalLimits = resolved.supplementalLimits
+        routeVehicleCapKmh = resolved.vehicleSpeedCapKmh
+        routeCameras = resolved.cameras
+        let effective = WarningResolver.effectiveSpeedLimits(
+            base: routeBaseLimits,
+            supplemental: resolved.supplementalLimits,
+            costing: activeCosting,
+            explicitCapKmh: resolved.vehicleSpeedCapKmh
+        )
+        self.route?.speedLimits = effective
+        activeGuidance.updateSpeedLimits(effective)
+        activeGuidance.updateMatchedCameras(resolved.cameras)
+        if let fixNow = location { handle(fixNow) }
     }
 
     private func routeFrom(_ fix: CLLocation) {
@@ -299,8 +329,30 @@ final class NavigationController: NSObject, ObservableObject {
                 + (avoiding.isEmpty ? "" : ", avoiding \(avoiding.count)")
                 + (heading.map { ", heading \($0)" } ?? "") + (sameTurns ? ", same turns" : ""))
             rerouteInterval = sameTurns ? min(rerouteInterval * 2, 60) : 15
-            self.route = route
-            let next = Guidance(route: route)
+
+            var resolvedRoute = route
+            let resolvedWarnings: ResolvedRouteWarnings
+            if tripCosting != .walk && tripCosting != .bicycle {
+                let ds = WarningsStore.shared.dataset(for: resolvedRoute.shape)
+                resolvedWarnings = WarningResolver.resolve(dataset: ds, on: resolvedRoute, costing: tripCosting)
+                resolvedRoute.speedLimits = WarningResolver.effectiveSpeedLimits(
+                    base: [],
+                    supplemental: resolvedWarnings.supplementalLimits,
+                    costing: tripCosting,
+                    explicitCapKmh: resolvedWarnings.vehicleSpeedCapKmh
+                )
+            } else {
+                resolvedWarnings = ResolvedRouteWarnings(cameras: [], supplementalLimits: [], vehicleSpeedCapKmh: nil)
+            }
+            routeBaseLimits = []
+            routeSupplementalLimits = resolvedWarnings.supplementalLimits
+            routeVehicleCapKmh = resolvedWarnings.vehicleSpeedCapKmh
+            activeCosting = tripCosting
+            routeCameras = resolvedWarnings.cameras
+
+            self.route = resolvedRoute
+            let next = Guidance(route: resolvedRoute)
+            next.updateMatchedCameras(resolvedWarnings.cameras)
             next.speed = guidance?.speed ?? 0  // keep the watch predicting across a reroute
             next.speedMarginKmh = speedMarginKmh
             next.startTime = fix.timestamp  // the rider has moved on while the route was fetched
@@ -312,19 +364,29 @@ final class NavigationController: NSObject, ObservableObject {
             if !sameTurns { routeGeneration += 1 }
             if phase == .routing { LiveActivityController.shared.start(destinationName: destinationName ?? "") }
             phase = .navigating
+            if !resolvedWarnings.cameras.isEmpty {
+                tripLog?.event("cameras", "\(resolvedWarnings.cameras.count) matched")
+            }
             if let location { handle(location) }
 
             // Fetch speed limits in the background so initial routing and reroutes never block on /trace_attributes.
             if tripCosting != .walk && tripCosting != .bicycle {
                 Task { [weak self] in
-                    guard let limits = try? await OpenMapServices.speedLimits(for: route, costing: tripCosting),
+                    guard let limits = try? await OpenMapServices.speedLimits(for: resolvedRoute, costing: tripCosting),
                           !limits.isEmpty else { return }
                     await MainActor.run {
                         guard let self, self.tripID == trip, self.routeRequestID == requestID,
                               self.phase == .navigating, let activeGuidance = self.guidance else { return }
-                        self.route?.speedLimits = limits
-                        activeGuidance.updateSpeedLimits(limits)
-                        let zones = limits.filter { $0.limitKmh > 0 }.count
+                        self.routeBaseLimits = limits
+                        let effective = WarningResolver.effectiveSpeedLimits(
+                            base: limits,
+                            supplemental: self.routeSupplementalLimits,
+                            costing: tripCosting,
+                            explicitCapKmh: self.routeVehicleCapKmh
+                        )
+                        self.route?.speedLimits = effective
+                        activeGuidance.updateSpeedLimits(effective)
+                        let zones = effective.filter { $0.limitKmh > 0 }.count
                         self.tripLog?.event("speed limits", "\(zones) zones")
                         if let fixNow = self.location { self.handle(fixNow) }
                     }
@@ -417,6 +479,10 @@ final class NavigationController: NSObject, ObservableObject {
         endNotice = EndNotice(text: arrived ? String(localized: "You have arrived") : String(localized: "Navigation ended"))
         phase = .idle
         route = nil
+        routeCameras = []
+        routeBaseLimits = []
+        routeSupplementalLimits = []
+        routeVehicleCapKmh = nil
         update = nil
         destination = nil
         destinationName = nil
