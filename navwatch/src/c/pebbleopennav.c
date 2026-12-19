@@ -31,7 +31,7 @@ enum {
   M_ROUNDABOUT_LEFT, M_ROUNDABOUT_STRAIGHT, M_ROUNDABOUT_UTURN, M_RAMP_LEFT, M_RAMP_RIGHT,
   M_MERGE_LEFT, M_MERGE_RIGHT
 };
-// 48x56 on emery and gabbro, 44x52 elsewhere (1 bit on black and white): package.json.
+// 64x74 on emery and gabbro, 44x52 elsewhere (1 bit on black and white): package.json.
 static const uint32_t ICONS[] = {
   RESOURCE_ID_ICON_STRAIGHT, RESOURCE_ID_ICON_TURN_LEFT, RESOURCE_ID_ICON_TURN_RIGHT,
   RESOURCE_ID_ICON_SLIGHT_LEFT, RESOURCE_ID_ICON_SLIGHT_RIGHT, RESOURCE_ID_ICON_UTURN_LEFT,
@@ -708,40 +708,43 @@ static void prv_draw(Layer *layer, GContext *ctx) {
     if (show_eta) prv_text(ctx, v->eta, top_font, GRect(x + tok_w + 8, y, eta_w + 2, top_font.h + 2), GTextAlignmentLeft);
   }
 
-  // Middle: the distance block (64x55, right-aligned), a 20 px gap and the icon box, centred
-  // as a group. Figma: the number's line box starts 2.5 px into the block (v3: 3.5 px
-  // above it), the unit's line is centred on a 20 px box 32.5 (v3: 38.5) px into it.
+  // Middle: the distance block (82 px on big watches, 64 px on small, right-aligned), a gap
+  // (14 px big, 20 px small) and the icon box, centred as a group. Figma: the number's line box
+  // starts 2.5 px into the block (v3: 3.5 px above it), the unit's line is centred on a 20 px box
+  // 32.5 (v3: 38.5) px into it.
   const int mid_y = v->screen == SCR_DISCONNECTED ? L->lost_mid_y : L->mid_y, mid_h = L->band_y - mid_y;
   const int icon_w = L->icon_w;
+  const int gap = L->big ? 14 : 20;
 #ifdef PBL_ROUND
   // Round screens are wide enough for the distance on one line ("800m", "1.2km"); the
-  // group (text, 20 px gap, icon) stays centred. Chalk falls back to two lines if needed.
+  // group (text, gap, icon) stays centred. Falls back to two lines if needed.
   char one[sizeof(v->num) + sizeof(v->unit)];
   snprintf(one, sizeof(one), "%.11s%.3s", v->num, v->unit);  // num[12], unit[4]
   const int one_w = prv_text_w(one, F->dist.font);
-  if (one_w + 20 + icon_w <= w - 40) {
-    const int x = (w - (one_w + 20 + icon_w)) / 2;
+  if (one_w + gap + icon_w <= (L->big ? w - 44 : w - 40)) {
+    const int x = (w - (one_w + gap + icon_w)) / 2;
     prv_text(ctx, one, F->dist, GRect(x, mid_y + (mid_h - F->dist.h) / 2, one_w + 4, F->dist.h + 4),
              GTextAlignmentLeft);
-    prv_draw_icon(ctx, GRect(x + one_w + 20, mid_y, icon_w, mid_h), v->maneuver, th.fg);
+    prv_draw_icon(ctx, GRect(x + one_w + gap, mid_y, icon_w, mid_h), v->maneuver, th.fg);
   } else
 #endif
   {
-    const int gx = (w - (64 + 20 + icon_w)) / 2;
+    const int dist_w = L->big ? 82 : 64;
+    const int gx = (w - (dist_w + gap + icon_w)) / 2;
     const int y2 = 2 * mid_y + mid_h - 55;  // block top, in half pixels
-    GRect num = GRect(gx - 40, (y2 + 5) / 2, 104, F->dist.h + 4);
+    GRect num = GRect(gx - 40, (y2 + 5) / 2, dist_w + 40, F->dist.h + 4);
     int unit_y = (y2 + 55) / 2;
     if (L->big) {
       // Bitham 42 Bold sits lower in its line than the Figma's Metropolis, so the Figma's
       // line boxes put the text 6 px below the icon. Centre what is drawn instead, from the
       // digits' tops (row 12) to the unit's baseline (row 41), lines 31 px apart, like the icon.
-      const int gap = 31, ink_h = gap + 41 - 12 + 1;
+      const int line_gap = 31, ink_h = line_gap + 41 - 12 + 1;
       num.origin.y = mid_y + (mid_h - ink_h) / 2 - F->dist.dy - 12;
-      unit_y = num.origin.y + gap;
+      unit_y = num.origin.y + line_gap;
     }
     prv_text(ctx, v->num, F->dist, num, GTextAlignmentRight);
     prv_text(ctx, v->unit, F->dist, GRect(num.origin.x, unit_y, num.size.w, num.size.h), GTextAlignmentRight);
-    prv_draw_icon(ctx, GRect(gx + 84, mid_y, icon_w, mid_h), v->maneuver, th.fg);
+    prv_draw_icon(ctx, GRect(gx + dist_w + gap, mid_y, icon_w, mid_h), v->maneuver, th.fg);
   }
 
   // Band: the instruction centred both ways in the text box, at most band_text_w wide (the
@@ -1054,11 +1057,11 @@ static void prv_window_load(Window *window) {
   Layer *root = window_get_root_layer(window);
   const GRect b = layer_get_bounds(root);
 #ifdef PBL_ROUND
-  if (b.size.w >= 260) s_layout = (Layout){ 4, 26, 158, 52, 140, 232, 4, 16, 14, 44, 48, 56, true };  // getafix
+  if (b.size.w >= 260) s_layout = (Layout){ 4, 26, 158, 52, 152, 232, 4, 12, 14, 44, 64, 74, true };  // getafix
   else s_layout = (Layout){ 9, 25, 132, 40, 112, 112, 3, 14, 14, 40, 44, 52, false };               // chalk
 #else
   if (b.size.h < 200) s_layout = (Layout){ 3, 0, 0, 20, 85, 140, 3, 8, 3, 20, 44, 52, false };       // asterix
-  else s_layout = (Layout){ 0, 22, 192, 44, 128, 192, 4, 6, 4, 32, 48, 56, true };                  // obelix
+  else s_layout = (Layout){ 0, 22, 192, 44, 136, 192, 4, 4, 4, 32, 64, 74, true };                  // obelix
 #endif
   const Font f14 = { fonts_get_system_font(FONT_KEY_GOTHIC_14), DY14, 14 };
   const Font f14b = { fonts_get_system_font(FONT_KEY_GOTHIC_14_BOLD), DY14, 14 };

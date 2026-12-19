@@ -6,7 +6,7 @@
 Reads design/icons/icons-48x56.svg and icons-44x52.svg: Figma exports of a 5x4 board of frames
 named icon/<name>/<WxH>, each with its name as a label underneath. Every icon is rasterized at
 exact coverage (8x8 samples per pixel) and written to navwatch/resources/images/icons/:
-  48/<name>.png      white with 2-bit alpha, for Time 2 and Round 2 (recoloured on the watch)
+  64/<name>.png      white with 2-bit alpha, 64x74 for Time 2 and Round 2 (recoloured on the watch)
   44/<name>.png      the same at 44x52, for Time, Time Steel and Time Round
   44-bw/<name>.png   1 bit, white on black, for Pebble, Pebble 2 and Pebble 2 Duo
 It also writes the launcher icon, navwatch/resources/images/menu-icon.png, from
@@ -90,13 +90,18 @@ def bbox(d):
 
 # --- coverage in a w x h frame at (ox, oy) ---
 
-def samples(ox, oy, w, h):
-    ys, xs = np.mgrid[0:h * SS, 0:w * SS]
-    return (xs + 0.5) / SS + ox, (ys + 0.5) / SS + oy
+def samples(ox, oy, w, h, out_w=None, out_h=None):
+    ow, oh = out_w or w, out_h or h
+    scale = min(ow / w, oh / h)
+    pad_x = (ow / scale - w) / 2
+    pad_y = (oh / scale - h) / 2
+    ys, xs = np.mgrid[0:oh * SS, 0:ow * SS]
+    return (xs + 0.5) / (SS * scale) + ox - pad_x, (ys + 0.5) / (SS * scale) + oy - pad_y
 
-def fill(d, ox, oy, w, h, evenodd=False):
+def fill(d, ox, oy, w, h, evenodd=False, out_w=None, out_h=None):
     """Nonzero (or even-odd) fill; open subpaths are closed, as SVG fills them."""
-    px, py = samples(ox, oy, w, h)
+    ow, oh = out_w or w, out_h or h
+    px, py = samples(ox, oy, w, h, ow, oh)
     wind = np.zeros(px.shape, int)
     for poly in flatten(parse(d), 0.1):
         if poly[0] != poly[-1]: poly = poly + [poly[0]]
@@ -108,11 +113,12 @@ def fill(d, ox, oy, w, h, evenodd=False):
             cx = x0 + (py - y0) * (x1 - x0) / (y1 - y0)
             wind += np.where(m & (cx > px), 1 if up else -1, 0)
     inside = (wind % 2 == 1) if evenodd else (wind != 0)
-    return inside.reshape(h, SS, w, SS).mean(axis=(1, 3))
+    return inside.reshape(oh, SS, ow, SS).mean(axis=(1, 3))
 
-def stroke(d, width, ox, oy, w, h):
+def stroke(d, width, ox, oy, w, h, out_w=None, out_h=None):
     """Round caps and joins: every sample within width/2 of the centre line."""
-    px, py = samples(ox, oy, w, h)
+    ow, oh = out_w or w, out_h or h
+    px, py = samples(ox, oy, w, h, ow, oh)
     inside = np.zeros(px.shape, bool)
     for poly in flatten(parse(d), 0.05):
         if len(poly) == 1: poly = poly * 2
@@ -120,15 +126,16 @@ def stroke(d, width, ox, oy, w, h):
             dx, dy = x1 - x0, y1 - y0; L2 = dx * dx + dy * dy
             t = np.clip(((px - x0) * dx + (py - y0) * dy) / L2, 0, 1) if L2 else 0
             inside |= (px - (x0 + t * dx)) ** 2 + (py - (y0 + t * dy)) ** 2 <= (width / 2) ** 2
-    return inside.reshape(h, SS, w, SS).mean(axis=(1, 3))
+    return inside.reshape(oh, SS, ow, SS).mean(axis=(1, 3))
 
 # --- the board ---
 
 def attrs(s):
     return dict(re.findall(r'([\w:-]+)="([^"]*)"', s))
 
-def load(path, w, h):
-    """name -> coverage (h x w, 0..1)."""
+def load(path, w, h, out_w=None, out_h=None):
+    """name -> coverage (out_h x out_w, 0..1)."""
+    ow, oh = out_w or w, out_h or h
     s = open(path).read()
     clips = {}
     for m in re.finditer(r'<clipPath id="([^"]+)">\s*<rect ([^>]*)/>', s):
@@ -161,16 +168,16 @@ def load(path, w, h):
     out = {}
     for i, name in enumerate(NAMES):
         fx, fy = clipped.get(i, (round(cx(labels[i]) - w / 2 + dx), round(labels[i]['b'][1] - dy)))
-        cov = np.zeros((h, w))
+        cov = np.zeros((oh, ow))
         for e in (e for e in shapes if e['icon'] == i):
             a, b = e['a'], e['b']
             if 'stroke' in a:
                 width = float(a['stroke-width'])
                 if a.get('stroke-linecap') != 'round' or a.get('stroke-linejoin', 'round') != 'round':
                     sys.exit(f'{path}: {name}: only round caps and joins are supported')
-                c, pad = stroke(a['d'], width, fx, fy, w, h), width / 2
+                c, pad = stroke(a['d'], width, fx, fy, w, h, ow, oh), width / 2
             else:
-                c, pad = fill(a['d'], fx, fy, w, h, a.get('fill-rule') == 'evenodd'), 0
+                c, pad = fill(a['d'], fx, fy, w, h, a.get('fill-rule') == 'evenodd', ow, oh), 0
             if b[0] - pad < fx - .01 or b[1] - pad < fy - .01 or b[2] + pad > fx + w + .01 or b[3] + pad > fy + h + .01:
                 print(f'warning: {path}: {name} reaches outside its frame and is cut off', file=sys.stderr)
             cov = np.maximum(cov, c)
@@ -216,13 +223,14 @@ def main():
     menu_icon(os.path.join(ROOT, 'design', 'icons', 'icon-menu-25x25.svg'), os.path.join(images, 'menu-icon.png'))
     print('menu icon: 1')
     out = os.path.join(images, 'icons')
-    for size, w, h, kinds in (('48x56', 48, 56, [('48', False)]), ('44x52', 44, 52, [('44', False), ('44-bw', True)])):
-        icons = load(os.path.join(ROOT, 'design', 'icons', f'icons-{size}.svg'), w, h)
+    for size, w, h, ow, oh, kinds in (('48x56', 48, 56, 64, 74, [('64', False)]),
+                                      ('44x52', 44, 52, 44, 52, [('44', False), ('44-bw', True)])):
+        icons = load(os.path.join(ROOT, 'design', 'icons', f'icons-{size}.svg'), w, h, ow, oh)
         for folder, bw in kinds:
             os.makedirs(os.path.join(out, folder), exist_ok=True)
             for name, cov in icons.items():
                 save(cov, os.path.join(out, folder, name + '.png'), bw)
-        print(f'{size}: {len(icons)} icons')
+        print(f'{size} -> {ow}x{oh}: {len(icons)} icons')
 
 if __name__ == '__main__':
     main()

@@ -17,9 +17,9 @@ The build writes `build/navwatch.pbw` (also built automatically in CI via GitHub
 To install it on a watch, open that file with the Pebble app (from Files, AirDrop, or a
 release asset); the iPhone app no longer bundles it.
 
-The turn icons are bitmaps made from `../design/icons/icons-48x56.svg` (Time 2, Round 2) and
-`icons-44x52.svg` (the other watches, 1 bit on black and white). After changing a board, run
-this from the repository root (needs numpy and Pillow):
+The turn icons are bitmaps made from `../design/icons/icons-48x56.svg` (rasterized at 64×74 for
+Time 2 and Round 2) and `icons-44x52.svg` (the other watches, 1 bit on black and white). After
+changing a board, run this from the repository root (needs numpy and Pillow):
 
 ```sh
 python3 navwatch/tools/build_icons.py

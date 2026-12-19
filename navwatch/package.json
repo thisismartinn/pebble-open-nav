@@ -88,7 +88,7 @@
         {
           "type": "bitmap",
           "name": "ICON_STRAIGHT",
-          "file": "images/icons/48/straight.png",
+          "file": "images/icons/64/straight.png",
           "targetPlatforms": [
             "emery",
             "gabbro"
@@ -118,7 +118,7 @@
         {
           "type": "bitmap",
           "name": "ICON_TURN_LEFT",
-          "file": "images/icons/48/turn-left.png",
+          "file": "images/icons/64/turn-left.png",
           "targetPlatforms": [
             "emery",
             "gabbro"
@@ -148,7 +148,7 @@
         {
           "type": "bitmap",
           "name": "ICON_TURN_RIGHT",
-          "file": "images/icons/48/turn-right.png",
+          "file": "images/icons/64/turn-right.png",
           "targetPlatforms": [
             "emery",
             "gabbro"
@@ -178,7 +178,7 @@
         {
           "type": "bitmap",
           "name": "ICON_SLIGHT_LEFT",
-          "file": "images/icons/48/slight-left.png",
+          "file": "images/icons/64/slight-left.png",
           "targetPlatforms": [
             "emery",
             "gabbro"
@@ -208,7 +208,7 @@
         {
           "type": "bitmap",
           "name": "ICON_SLIGHT_RIGHT",
-          "file": "images/icons/48/slight-right.png",
+          "file": "images/icons/64/slight-right.png",
           "targetPlatforms": [
             "emery",
             "gabbro"
@@ -238,7 +238,7 @@
         {
           "type": "bitmap",
           "name": "ICON_UTURN_LEFT",
-          "file": "images/icons/48/uturn-left.png",
+          "file": "images/icons/64/uturn-left.png",
           "targetPlatforms": [
             "emery",
             "gabbro"
@@ -268,7 +268,7 @@
         {
           "type": "bitmap",
           "name": "ICON_ARRIVE",
-          "file": "images/icons/48/arrive.png",
+          "file": "images/icons/64/arrive.png",
           "targetPlatforms": [
             "emery",
             "gabbro"
@@ -298,7 +298,7 @@
         {
           "type": "bitmap",
           "name": "ICON_SHARP_LEFT",
-          "file": "images/icons/48/sharp-left.png",
+          "file": "images/icons/64/sharp-left.png",
           "targetPlatforms": [
             "emery",
             "gabbro"
@@ -328,7 +328,7 @@
         {
           "type": "bitmap",
           "name": "ICON_SHARP_RIGHT",
-          "file": "images/icons/48/sharp-right.png",
+          "file": "images/icons/64/sharp-right.png",
           "targetPlatforms": [
             "emery",
             "gabbro"
@@ -358,7 +358,7 @@
         {
           "type": "bitmap",
           "name": "ICON_KEEP_LEFT",
-          "file": "images/icons/48/keep-left.png",
+          "file": "images/icons/64/keep-left.png",
           "targetPlatforms": [
             "emery",
             "gabbro"
@@ -388,7 +388,7 @@
         {
           "type": "bitmap",
           "name": "ICON_KEEP_RIGHT",
-          "file": "images/icons/48/keep-right.png",
+          "file": "images/icons/64/keep-right.png",
           "targetPlatforms": [
             "emery",
             "gabbro"
@@ -418,7 +418,7 @@
         {
           "type": "bitmap",
           "name": "ICON_UTURN_RIGHT",
-          "file": "images/icons/48/uturn-right.png",
+          "file": "images/icons/64/uturn-right.png",
           "targetPlatforms": [
             "emery",
             "gabbro"
@@ -448,7 +448,7 @@
         {
           "type": "bitmap",
           "name": "ICON_ROUNDABOUT_RIGHT",
-          "file": "images/icons/48/roundabout-right.png",
+          "file": "images/icons/64/roundabout-right.png",
           "targetPlatforms": [
             "emery",
             "gabbro"
@@ -478,7 +478,7 @@
         {
           "type": "bitmap",
           "name": "ICON_ROUNDABOUT_LEFT",
-          "file": "images/icons/48/roundabout-left.png",
+          "file": "images/icons/64/roundabout-left.png",
           "targetPlatforms": [
             "emery",
             "gabbro"
@@ -508,7 +508,7 @@
         {
           "type": "bitmap",
           "name": "ICON_ROUNDABOUT_STRAIGHT",
-          "file": "images/icons/48/roundabout-straight.png",
+          "file": "images/icons/64/roundabout-straight.png",
           "targetPlatforms": [
             "emery",
             "gabbro"
@@ -538,7 +538,7 @@
         {
           "type": "bitmap",
           "name": "ICON_ROUNDABOUT_UTURN",
-          "file": "images/icons/48/roundabout-uturn.png",
+          "file": "images/icons/64/roundabout-uturn.png",
           "targetPlatforms": [
             "emery",
             "gabbro"
@@ -568,7 +568,7 @@
         {
           "type": "bitmap",
           "name": "ICON_RAMP_LEFT",
-          "file": "images/icons/48/ramp-left.png",
+          "file": "images/icons/64/ramp-left.png",
           "targetPlatforms": [
             "emery",
             "gabbro"
@@ -598,7 +598,7 @@
         {
           "type": "bitmap",
           "name": "ICON_RAMP_RIGHT",
-          "file": "images/icons/48/ramp-right.png",
+          "file": "images/icons/64/ramp-right.png",
           "targetPlatforms": [
             "emery",
             "gabbro"
@@ -628,7 +628,7 @@
         {
           "type": "bitmap",
           "name": "ICON_MERGE_LEFT",
-          "file": "images/icons/48/merge-left.png",
+          "file": "images/icons/64/merge-left.png",
           "targetPlatforms": [
             "emery",
             "gabbro"
@@ -658,7 +658,7 @@
         {
           "type": "bitmap",
           "name": "ICON_MERGE_RIGHT",
-          "file": "images/icons/48/merge-right.png",
+          "file": "images/icons/64/merge-right.png",
           "targetPlatforms": [
             "emery",
             "gabbro"

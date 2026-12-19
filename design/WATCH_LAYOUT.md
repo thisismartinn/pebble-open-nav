@@ -66,12 +66,13 @@ All sizes are in pixels.
 | | obelix | getafix |
 |---|---|---|
 | top bar | y 0–44, two centred lines: remaining distance (`FONT_KEY_GOTHIC_24_BOLD`) at y 0, minutes/camera + `ETA hh:mm` (`FONT_KEY_GOTHIC_24`, 8 px apart) at y 22. If row 2 exceeds 192 px, steps row 2 down to `FONT_KEY_GOTHIC_18` before dropping ETA | y 0–52, two centred lines: remaining distance (`FONT_KEY_GOTHIC_24_BOLD`) at y 4, minutes/camera + `ETA hh:mm` (`FONT_KEY_GOTHIC_24`, 8 px apart) at y 26. If row 2 exceeds 158 px, steps row 2 down to `FONT_KEY_GOTHIC_18` before dropping ETA |
-| middle | y 44–128 (84) | y 52–140 (88) |
-| band | y 128–228, padding 4 top, 4 right, 6 bottom, 4 left: text box x 4, y 132, w 192, h 90 | y 140–260, padding 4/4/16/4: text box x 14, y 144, w 232, h 100 |
+| middle | y 44–136 (92) | y 52–152 (100) |
+| band | y 136–228, padding 4 top, 4 right, 4 bottom, 4 left: text box x 4, y 140, w 192, h 84 | y 152–260, padding 4/4/12/4: text box x 14, y 156, w 232, h 92 |
 | band text | 3-tier auto-fit: `FONT_KEY_GOTHIC_28_BOLD` → `FONT_KEY_GOTHIC_24_BOLD` → `FONT_KEY_GOTHIC_18_BOLD`, centred both ways | same. On round, use PebbleOS's screen text flow (`graphics_text_attributes_enable_screen_text_flow`) so each line fits inside the circle |
 
-**Middle**, as a group centred horizontally: the distance block (64×55), a 20 px gap, then the
-icon. Centre the group using the icon width: 48 on obelix and getafix, 44 elsewhere.
+**Middle**, as a group centred horizontally: the distance block (82 px wide on obelix/getafix,
+64×55 on small watches), a gap (14 px on obelix/getafix, 20 px on small watches), then the
+icon. Centre the group using the icon width: 64 on obelix and getafix, 44 elsewhere.
 - **Distance block:** vertically centred in the middle area, so its top is mid_y + (mid_h − 55) / 2.
   - **Number line:** the box top is 3.5 px above the block top. It is a 42 px line,
     right-aligned to the block's right edge, and may extend left past the block (e.g. "800" is
@@ -80,7 +81,7 @@ icon. Centre the group using the icon width: 48 on obelix and getafix, 44 elsewh
     the 42 px line centred on that box, right-aligned to the same edge.
   - **Same rule as v2**, at the new sizes: a two-line block, or one line on round screens when it
     fits (the one-line rule from v2 stays).
-- **Turn icon:** 48×56, vertically centred in the middle area (see Turn icons).
+- **Turn icon:** 64×74 on obelix and getafix (44×52 elsewhere), vertically centred in the middle area (see Turn icons).
 
 ### asterix and the other small watches
 Unchanged from v2. Top bar y 0–20; middle y 20–85; band y 85–168 (padding 3/2/8/2, text at most
@@ -92,10 +93,10 @@ and the texts change.
 slight-left, slight-right, uturn-left, arrive, sharp-left, sharp-right, keep-left, keep-right,
 uturn-right, roundabout-right, roundabout-left, roundabout-straight, roundabout-uturn,
 ramp-left, ramp-right, merge-left, merge-right.
-- **Source:** the designer's boards `icons/icons-48x56.svg` and `icons/icons-44x52.svg`.
+- **Source:** the designer's boards `icons/icons-48x56.svg` (rasterized at 64×74 into `64/`) and `icons/icons-44x52.svg`.
   `python3 navwatch/tools/build_icons.py` turns them into bitmaps in
   `navwatch/resources/images/icons/`; run it again after changing a board.
-- **Sizes:** 48×56 on obelix and getafix, 44×52 on every other platform.
+- **Sizes:** 64×74 on obelix and getafix, 44×52 on every other platform.
 - **Colour:** white with 2-bit alpha on colour platforms, drawn in the icon colour. 1-bit white
   on black on the black-and-white platforms.
 - **Arrive:** the upright navigation arrow, from the same boards.
@@ -108,8 +109,8 @@ step's full screen. Roundabouts have no ease-in.
 ### Disconnected
 The background is `#AA0000` (colour) in both themes.
 - **Top bar:** shows `Disconnected` instead of the distances, centred.
-  - obelix: `FONT_KEY_GOTHIC_24_BOLD`, bar y 0–32, text y 4; middle y 32–128.
-  - getafix: `FONT_KEY_GOTHIC_24_BOLD`, bar y 0–44, text y 14; middle y 44–140.
+  - obelix: `FONT_KEY_GOTHIC_24_BOLD`, bar y 0–32, text y 4; middle y 32–136.
+  - getafix: `FONT_KEY_GOTHIC_24_BOLD`, bar y 0–44, text y 14; middle y 44–152.
   - Small watches: v2 (Gothic 14, bar y 0–20).
 - **Middle:** keeps the last distance and the current step's icon.
 - **Band:** says `Connection lost`.
