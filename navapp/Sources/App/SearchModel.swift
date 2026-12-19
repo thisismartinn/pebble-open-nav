@@ -272,9 +272,10 @@ final class SearchModel: NSObject, ObservableObject {
         if let near { request.region = region(around: near) }
         let bias = near.map { Coordinate($0.coordinate) }
         let withPhoton = Self.startsWithHouseNumber(searchText)
+        let queryText = searchText
 
         async let apple = Self.appleSearch(request)
-        async let photon = withPhoton ? Self.photonSearch(searchText, near: bias) : .success([])
+        async let photon = withPhoton ? Self.photonSearch(queryText, near: bias) : .success([])
         let (appleResult, photonResult) = await (apple, photon)
         let applePlaces = (try? appleResult.get()) ?? []
         let photonPlaces = (try? photonResult.get()) ?? []

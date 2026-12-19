@@ -218,8 +218,8 @@ private struct TripSheet: View {
     private var title: String {
         if search.card != nil { return "" }
         switch nav.phase {
-        case .routing, .navigating: nav.destinationName ?? String(localized: "Route")
-        case .idle: ""
+        case .routing, .navigating: return nav.destinationName ?? String(localized: "Route")
+        case .idle: return ""
         }
     }
 
