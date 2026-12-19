@@ -192,7 +192,7 @@ struct StopNavigationIntent: AppIntent {
     }
 }
 
-struct CameraKindAppEnum: String, AppEnum {
+enum CameraKindAppEnum: String, AppEnum {
     case speed
     case redLight
     case ai
