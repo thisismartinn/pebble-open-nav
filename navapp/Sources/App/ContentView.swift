@@ -166,6 +166,7 @@ private struct TripSheet: View {
     @State private var hasClipboardURL = false
     @State private var dismissedClipboardChange = -1
     @State private var showsRoadAlerts = false
+    @State private var showAdvanced = false
 
     var body: some View {
         NavigationStack {
@@ -594,40 +595,62 @@ private struct TripSheet: View {
                     Image(systemName: "circle.lefthalf.filled").foregroundStyle(.primary)
                 }
             }
-            Toggle(isOn: $nav.watchSound) {
-                Label {
-                    Text("Watch Chimes")
-                } icon: {
-                    Image(systemName: "speaker.wave.2").foregroundStyle(.primary)
-                }
-            }
-            Picker(selection: $nav.speedMarginKmh) {
-                Text("Exact").tag(0)
-                Text("+5 km/h").tag(5)
-                Text("+10 km/h").tag(10)
+            Button {
+                withAnimation(.smooth) { showAdvanced.toggle() }
             } label: {
-                Label {
-                    Text("Speed Margin")
-                } icon: {
-                    Image(systemName: "gauge.with.needle").foregroundStyle(.primary)
-                }
-            }
-            Button { showsRoadAlerts = true } label: {
                 HStack {
                     Label {
-                        Text("Cameras & Signs")
+                        Text("Advanced")
                     } icon: {
-                        Image(systemName: "video.fill").foregroundStyle(.primary)
+                        Image(systemName: "slider.horizontal.3").foregroundStyle(.primary)
                     }
                     Spacer()
-                    Text("\(warnings.totalCameraCount)")
-                        .foregroundStyle(.secondary)
                     Image(systemName: "chevron.right")
                         .font(.footnote.weight(.semibold))
                         .foregroundStyle(.secondary)
+                        .rotationEffect(.degrees(showAdvanced ? 90 : 0))
                 }
             }
             .tint(.primary)
+            if showAdvanced {
+                Toggle(isOn: $nav.watchSound) {
+                    Label {
+                        Text("Watch Chimes")
+                    } icon: {
+                        Image(systemName: "speaker.wave.2").foregroundStyle(.primary)
+                    }
+                }
+                .padding(.leading, 12)
+                Picker(selection: $nav.speedMarginKmh) {
+                    Text("Exact").tag(0)
+                    Text("+5 km/h").tag(5)
+                    Text("+10 km/h").tag(10)
+                } label: {
+                    Label {
+                        Text("Speed Margin")
+                    } icon: {
+                        Image(systemName: "gauge.with.needle").foregroundStyle(.primary)
+                    }
+                }
+                .padding(.leading, 12)
+                Button { showsRoadAlerts = true } label: {
+                    HStack {
+                        Label {
+                            Text("Cameras & Signs")
+                        } icon: {
+                            Image(systemName: "video.fill").foregroundStyle(.primary)
+                        }
+                        Spacer()
+                        Text("\(warnings.totalCameraCount)")
+                            .foregroundStyle(.secondary)
+                        Image(systemName: "chevron.right")
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .tint(.primary)
+                .padding(.leading, 12)
+            }
             if let log = nav.tripLogURL {
                 ShareLink(item: log) {
                     Label {
@@ -836,7 +859,7 @@ private struct SheetSearchField: View {
     }
 }
 
-private struct CloseButtonBackground: ViewModifier {
+struct CloseButtonBackground: ViewModifier {
     func body(content: Content) -> some View {
         if #available(iOS 26.0, *) {
             content.glassEffect(.regular.interactive(), in: .circle)
@@ -977,8 +1000,8 @@ private struct SheetGlassListBackground: ViewModifier {
     }
 }
 
-private extension View {
-    func sheetGlassListBackground(_ detent: PresentationDetent) -> some View {
+extension View {
+    fileprivate func sheetGlassListBackground(_ detent: PresentationDetent) -> some View {
         modifier(SheetGlassListBackground(detent: detent))
     }
 

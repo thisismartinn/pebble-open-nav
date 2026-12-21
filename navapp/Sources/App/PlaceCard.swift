@@ -14,33 +14,19 @@ struct PlaceCard: View {
     var body: some View {
         List {
             Section {
-                HStack(alignment: .top, spacing: 12) {
-                    if let image = details.image {
-                        image
-                            .font(.title3)
-                            .foregroundStyle(.white)
-                            .frame(width: 44, height: 44)
-                            .background(details.imageBackground ?? .red, in: Circle())
-                            .accessibilityHidden(true)
-                    }
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(details.name)
-                            .font(.title2.bold())
-                        if !subtitle.isEmpty {
-                            Text(subtitle)
-                                .font(.subheadline)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                }
-                .accessibilityElement(children: .combine)
                 Button(action: onGo) {
-                    Label("Go", systemImage: costing.symbolName)
-                        .font(.headline)
-                        .frame(maxWidth: .infinity)
+                    HStack(spacing: 8) {
+                        Image(systemName: costing.symbolName)
+                            .accessibilityHidden(true)
+                        Text("Go")
+                    }
+                    .font(.headline)
+                    .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.large)
+                .listRowInsets(EdgeInsets())
+                .listRowBackground(Color.clear)
             }
             if let address = details.address, !address.isEmpty {
                 Section {
@@ -57,27 +43,50 @@ struct PlaceCard: View {
                 TransportPicker(costing: $costing)
             }
         }
-        .toolbar {
-            ToolbarItem(placement: .topBarTrailing) { closeButton }
+        .contentMargins(.top, 8, for: .scrollContent)
+        .listSectionSpacing(14)
+        .toolbar(.hidden, for: .navigationBar)
+        .topBar { headerBar }
+    }
+
+    private var headerBar: some View {
+        HStack(alignment: .top, spacing: 12) {
+            if let image = details.image {
+                image
+                    .font(.title3)
+                    .foregroundStyle(.white)
+                    .frame(width: 44, height: 44)
+                    .background(details.imageBackground ?? .red, in: Circle())
+                    .accessibilityHidden(true)
+            }
+            VStack(alignment: .leading, spacing: 3) {
+                Text(details.name)
+                    .font(.title2.bold())
+                    .fixedSize(horizontal: false, vertical: true)
+                if !subtitle.isEmpty {
+                    Text(subtitle)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityElement(children: .combine)
+            Button("Close", systemImage: "xmark", action: onClose)
+                .labelStyle(.iconOnly)
+                .font(.body.weight(.semibold))
+                .foregroundStyle(.primary)
+                .frame(width: 44, height: 44)
+                .modifier(CloseButtonBackground())
+                .buttonStyle(.plain)
         }
+        .padding(.horizontal, 16)
+        .padding(.top, 20)
+        .padding(.bottom, 8)
     }
 
     /// "Restaurant · 1.2 km"
     private var subtitle: String {
         [details.category, distance].compactMap { $0 }.joined(separator: " · ")
-    }
-
-    @ViewBuilder private var closeButton: some View {
-        if #available(iOS 26.0, *) {
-            Button(role: .close, action: onClose)
-        } else {
-            Button(action: onClose) {
-                Image(systemName: "xmark.circle.fill")
-                    .symbolRenderingMode(.hierarchical)
-                    .foregroundStyle(.secondary)
-            }
-            .accessibilityLabel("Close")
-        }
     }
 }
 
