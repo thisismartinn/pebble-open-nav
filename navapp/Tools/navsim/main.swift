@@ -453,6 +453,33 @@ if alphaCheck {
           "houseNumber(in:) reads the leading number only")
     check(LinkLookup.pick(from: [near1], near: nil)?.name == "Far", "LinkLookup without coordinates takes the first hit")
 
+    let numberedBiz = MapLinkParser.parse("https://www.google.com/maps?q=7-Eleven,+13+P.+L%C3%B2+%C4%90%C3%BAc,+H%C3%A0+N%E1%BB%99i")
+    check(numberedBiz?.displayName == "7-Eleven" && numberedBiz?.lookupQueries == ["13 Lò Đúc", "7-Eleven"],
+          "Numbered business name splits cleanly from address (got \(String(describing: numberedBiz?.lookupQueries)))")
+    let hcmcWard = MapLinkParser.parse("https://www.google.com/maps?q=Qu%C3%A1n+ABC,+Ph%C6%B0%E1%BB%9Dng+7,+Qu%E1%BA%ADn+3,+TP.+HCM")
+    check(hcmcWard?.lookupQueries == ["Quán ABC"],
+          "HCMC ward number is not mistaken for a street address (got \(String(describing: hcmcWard?.lookupQueries)))")
+    let chatWithResolved = MapLinkParser.parse("Tối nay ra đây nhé\nhttps://www.google.com/maps?q=S%E1%BA%BB+Caf%C3%A9,+22+Ng.+279+P.+Gi%E1%BA%A3ng+V%C3%B5,+H%C3%A0+N%E1%BB%99i")
+    check(chatWithResolved?.displayName == "Sẻ Café" && chatWithResolved?.lookupQueries == ["22/279 Giảng Võ", "Sẻ Café"],
+          "Single chat line does not override resolved URL label (got \(String(describing: chatWithResolved?.lookupQueries)))")
+    let chatForward = MapLinkParser.parse("Tối nay ra đây nhé\nPhở Thìn\n13 P. Lò Đúc, Hà Nội\nhttps://maps.app.goo.gl/abc")
+    check(chatForward?.displayName == "Phở Thìn" && chatForward?.lookupQueries == ["13 Lò Đúc", "Phở Thìn"],
+          "Forwarded chat message finds address line and the name above it (got \(String(describing: chatForward?.lookupQueries)))")
+    check(ParsedMapLink.normalizedStreet("Số 27 ngõ 289 Giảng Võ") == "27/289 Giảng Võ", "Leading Số is stripped before alley normalization")
+    check(ParsedMapLink.normalizedStreet("22 ngõ 279 ngách 5 Giảng Võ") == "22/5/279 Giảng Võ", "Reversed ngõ/ngách order normalizes to house/ngách/ngõ")
+    check(ParsedMapLink.normalizedStreet("Ngõ 279 P. Giảng Võ") == "Ngõ 279 Giảng Võ", "Alley-only address drops P. prefix")
+    check(shareText?.addressCity == "Hà Nội" && realShort?.addressCity == "Hà Nội",
+          "addressCity extracts city while dropping trailing country (got \(String(describing: shareText?.addressCity)))")
+    let ngoHit = OpenMapServices.Place(name: "27 Ngõ 289 Giảng Võ", detail: "Hà Nội", coordinate: pin)
+    let wrongNgoHit = OpenMapServices.Place(name: "127 Ngõ 289 Giảng Võ", detail: "Hà Nội", coordinate: pin)
+    let alleyOnlyHit = OpenMapServices.Place(name: "Ngõ 289 Giảng Võ", detail: "Hà Nội", coordinate: pin)
+    check(LinkLookup.pick(from: [alleyOnlyHit, ngoHit], near: nil, houseNumber: "27/289")?.name == "27 Ngõ 289 Giảng Võ",
+          "Slash house number 27/289 matches '27 Ngõ 289' hit")
+    check(LinkLookup.pick(from: [wrongNgoHit], near: nil, houseNumber: "27/289") == nil,
+          "27/289 does not match 127 Ngõ 289")
+    check(LinkLookup.pick(from: [near1], near: pin, tolerance: 1_500)?.name == "Far",
+          "LinkLookup.pick honors custom tolerance for street-anchored business lookup")
+
     let gmQLabel = MapLinkParser.parse("https://maps.google.com/?q=21.0285,105.8542(Ho+Hoan+Kiem)")
     check(near(gmQLabel?.coordinate, 21.0285, 105.8542) && gmQLabel?.isExactPin == true && gmQLabel?.label == "Ho Hoan Kiem",
           "Google ?q=lat,lon(Label) extracts exact pin and label")

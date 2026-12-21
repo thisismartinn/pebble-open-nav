@@ -92,8 +92,9 @@ final class SearchModel: NSObject, ObservableObject {
             lastSearch = nil
             return
         }
-        completer.queryFragment = text
-        guard Self.startsWithHouseNumber(text) else {
+        let searchText = ParsedMapLink.normalizedStreet(text)
+        completer.queryFragment = searchText
+        guard Self.startsWithHouseNumber(searchText) else {
             addressResults = []
             return
         }
@@ -102,7 +103,7 @@ final class SearchModel: NSObject, ObservableObject {
         addressTask = Task {
             try? await Task.sleep(nanoseconds: 500_000_000)
             guard !Task.isCancelled else { return }
-            let places = try? await OpenMapServices.search(text, near: bias)
+            let places = try? await OpenMapServices.search(searchText, near: bias)
             guard !Task.isCancelled, text == trimmedQuery else { return }
             addressResults = places ?? []
         }
@@ -125,20 +126,24 @@ final class SearchModel: NSObject, ObservableObject {
         searchTask?.cancel()
         addressTask?.cancel()
         searching = true
+        let searchText = ParsedMapLink.normalizedStreet(text)
         let request = MKLocalSearch.Request()
-        request.naturalLanguageQuery = text
+        request.naturalLanguageQuery = searchText
         request.resultTypes = [.address, .pointOfInterest]
-        if let near { request.region = region(around: near) }
+        let searchRegion = near.map { region(around: $0) }
+        if let searchRegion { request.region = searchRegion }
         let bias = near.map { Coordinate($0.coordinate) }
-        let withPhoton = Self.startsWithHouseNumber(text)
+        let withAddress = Self.startsWithHouseNumber(searchText)
         searchTask = Task {
             async let apple = Self.appleSearch(request)
-            async let photon = withPhoton ? Self.photonSearch(text, near: bias) : .success([])
-            let (appleResult, photonResult) = await (apple, photon)
+            async let photon = withAddress ? Self.photonSearch(searchText, near: bias) : .success([])
+            async let geocoded = withAddress ? Self.appleGeocode(searchText, region: searchRegion, bias: bias) : []
+            let (appleResult, photonResult, geocodedPlaces) = await (apple, photon, geocoded)
             // Also nothing for a query that changed meanwhile: no stale places, no alert.
             guard !Task.isCancelled, text == trimmedQuery else { return }
             searching = false
-            results = (try? appleResult.get()) ?? []
+            let applePlaces = (try? appleResult.get()) ?? []
+            results = Self.mergeUnique(geocodedPlaces, with: applePlaces)
             addressResults = (try? photonResult.get()) ?? []
             // One working source is enough; only complain when there's nothing to show.
             if results.isEmpty, addressResults.isEmpty {
@@ -212,7 +217,7 @@ final class SearchModel: NSObject, ObservableObject {
     ///  3. nothing, for a link with neither coordinates nor a findable name.
     private func place(for parsed: ParsedMapLink) async -> (place: OpenMapServices.Place, approximate: Bool)? {
         let target = parsed.coordinate
-        func result(_ hit: OpenMapServices.Place) -> (place: OpenMapServices.Place, approximate: Bool) {
+        func result(_ hit: OpenMapServices.Place, approximate: Bool? = nil) -> (place: OpenMapServices.Place, approximate: Bool) {
             // The sender's pin is more exact than the hit's street-level point.
             let coordinate = (parsed.isExactPin ? target : nil) ?? hit.coordinate
             // Show the sender's name and address: Apple Maps / OSM know the street or alley but
@@ -220,18 +225,28 @@ final class SearchModel: NSObject, ObservableObject {
             return (OpenMapServices.Place(name: parsed.displayName ?? hit.name,
                                           detail: parsed.displayAddress ?? hit.detail,
                                           coordinate: coordinate),
-                    target != nil && !parsed.isExactPin)
+                    approximate ?? (target != nil && !parsed.isExactPin))
         }
         // A hit carrying the house number ends the search. One for just the street or alley is
         // kept as a last resort, so a later query (the business name) can still find the exact place.
         var streetOnly: OpenMapServices.Place?
         for text in parsed.lookupQueries {
-            let hits = await lookupPlaces(text)
             let number = LinkLookup.houseNumber(in: text)
+            if target == nil, number == nil, let anchor = streetOnly {
+                // Anchor the business-name search to the street we already found, so a chain
+                // like "Highlands Coffee" resolves to the branch on that street rather than
+                // a different branch near the user.
+                let hits = await lookupPlaces(text, biasCenter: anchor.coordinate, biasRadius: 2_000)
+                if let hit = LinkLookup.pick(from: hits, near: anchor.coordinate, tolerance: 1_500) {
+                    return result(hit, approximate: false)
+                }
+                continue
+            }
+            let hits = await lookupPlaces(text, city: number != nil ? parsed.addressCity : nil, biasCenter: target)
             if let hit = LinkLookup.pick(from: hits, near: target, houseNumber: number) { return result(hit) }
             if number != nil, streetOnly == nil { streetOnly = LinkLookup.pick(from: hits, near: target) }
         }
-        if let hit = streetOnly { return result(hit) }
+        if let hit = streetOnly { return result(hit, approximate: !parsed.isExactPin) }
         guard let coord = target else { return nil }
 
         let label = parsed.displayName
@@ -245,20 +260,32 @@ final class SearchModel: NSObject, ObservableObject {
         return (OpenMapServices.Place(name: name, detail: detail, coordinate: coord), !parsed.isExactPin)
     }
 
-    /// Apple Maps and Photon hits for `text`, Photon first for a house-number address.
-    private func lookupPlaces(_ text: String) async -> [OpenMapServices.Place] {
+    /// Apple Maps, Apple forward geocoder, and Photon hits for `text`.
+    /// For house-number addresses, Apple's geocoder (which interpolates street numbers) and Photon
+    /// run alongside MKLocalSearch.
+    private func lookupPlaces(_ text: String, city: String? = nil,
+                              biasCenter: Coordinate? = nil,
+                              biasRadius: CLLocationDistance = biasMeters) async -> [OpenMapServices.Place] {
+        let searchRegion: MKCoordinateRegion? = if let biasCenter {
+            MKCoordinateRegion(center: CLLocationCoordinate2D(latitude: biasCenter.lat, longitude: biasCenter.lon),
+                               latitudinalMeters: biasRadius, longitudinalMeters: biasRadius)
+        } else {
+            near.map { region(around: $0) }
+        }
         let request = MKLocalSearch.Request()
         request.naturalLanguageQuery = text
         request.resultTypes = [.address, .pointOfInterest]
-        if let near { request.region = region(around: near) }
-        let bias = near.map { Coordinate($0.coordinate) }
-        let withPhoton = Self.startsWithHouseNumber(text)
+        if let searchRegion { request.region = searchRegion }
+        let bias = biasCenter ?? near.map { Coordinate($0.coordinate) }
+        let withAddress = Self.startsWithHouseNumber(text)
+        let geocodeQuery = city.map { "\(text), \($0)" } ?? text
         async let apple = Self.appleSearch(request)
-        async let photon = withPhoton ? Self.photonSearch(text, near: bias) : .success([])
-        let (appleResult, photonResult) = await (apple, photon)
+        async let photon = withAddress ? Self.photonSearch(text, near: bias) : .success([])
+        async let geocoded = withAddress ? Self.appleGeocode(geocodeQuery, region: searchRegion, bias: bias) : []
+        let (appleResult, photonResult, geocodedPlaces) = await (apple, photon, geocoded)
         let applePlaces = (try? appleResult.get()) ?? []
         let photonPlaces = (try? photonResult.get()) ?? []
-        return withPhoton ? photonPlaces + applePlaces : applePlaces + photonPlaces
+        return withAddress ? geocodedPlaces + photonPlaces + applePlaces : applePlaces + photonPlaces
     }
 
     /// Resolves a free-form destination string, house-number address, or map link to a single Place.
@@ -270,7 +297,7 @@ final class SearchModel: NSObject, ObservableObject {
             guard let parsed = await MapLinkParser.resolve(text) else { return nil }
             return await place(for: parsed)?.place
         }
-        let hits = await lookupPlaces(text)
+        let hits = await lookupPlaces(ParsedMapLink.normalizedStreet(text))
         return hits.first
     }
 
@@ -283,6 +310,45 @@ final class SearchModel: NSObject, ObservableObject {
         } catch {
             return .failure(error)
         }
+    }
+
+    /// Forward-geocodes a structured house-number address via Apple Maps (`MKGeocodingRequest` on
+    /// iOS 26+, `CLGeocoder` earlier), which resolves interpolated house numbers `MKLocalSearch` misses.
+    private static func appleGeocode(_ text: String, region: MKCoordinateRegion?,
+                                     bias: Coordinate?) async -> [OpenMapServices.Place] {
+        if #available(iOS 26.0, *) {
+            guard let request = MKGeocodingRequest(addressString: text) else { return [] }
+            if let region { request.region = region }
+            let items = (try? await request.mapItems) ?? []
+            return items.map(place(from:))
+        } else {
+            let clRegion = bias.map {
+                CLCircularRegion(center: CLLocationCoordinate2D(latitude: $0.lat, longitude: $0.lon),
+                                 radius: biasMeters, identifier: "search")
+            }
+            let placemarks = (try? await CLGeocoder().geocodeAddressString(text, in: clRegion)) ?? []
+            return placemarks.compactMap { pm -> OpenMapServices.Place? in
+                guard let loc = pm.location else { return nil }
+                let street = [pm.subThoroughfare, pm.thoroughfare].compactMap { $0 }.joined(separator: " ")
+                let name = !street.isEmpty ? street : (pm.name ?? String(localized: "Unnamed place"))
+                let detail = [pm.subLocality, pm.locality, pm.administrativeArea]
+                    .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ", ")
+                return OpenMapServices.Place(name: name, detail: detail, coordinate: Coordinate(loc.coordinate))
+            }
+        }
+    }
+
+    private static func mergeUnique(_ primary: [OpenMapServices.Place],
+                                    with secondary: [OpenMapServices.Place]) -> [OpenMapServices.Place] {
+        var merged = primary
+        for place in secondary {
+            let dup = merged.contains {
+                $0.name.caseInsensitiveCompare(place.name) == .orderedSame
+                    && $0.coordinate.distance(to: place.coordinate) < 50
+            }
+            if !dup { merged.append(place) }
+        }
+        return merged
     }
 
     private static func photonSearch(_ text: String, near: Coordinate?) async -> Result<[OpenMapServices.Place], Error> {
@@ -367,8 +433,14 @@ final class SearchModel: NSObject, ObservableObject {
     // MARK: Map items
 
     static func place(from item: MKMapItem) -> OpenMapServices.Place {
-        let name = item.name ?? String(localized: "Unnamed place")
+        var name = item.name ?? String(localized: "Unnamed place")
         var address = item.shortAddress ?? ""
+        if LinkLookup.houseNumber(in: name) == nil,
+           let first = address.split(separator: ",", maxSplits: 1).first.map({ $0.trimmingCharacters(in: .whitespaces) }),
+           LinkLookup.houseNumber(in: first) != nil,
+           first.range(of: name, options: .caseInsensitive) != nil {
+            name = first
+        }
         if address == name { address = "" }
         return OpenMapServices.Place(name: name, detail: address, coordinate: Coordinate(item.coordinate))
     }
