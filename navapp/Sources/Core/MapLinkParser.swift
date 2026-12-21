@@ -39,11 +39,9 @@ public struct ParsedMapLink: Equatable, Sendable {
             name = textLines[0]
             address = textLines[1]
         } else if let only = textLines.first ?? label {
-            if Self.looksLikeAddress(only) { address = only } else { name = only }
+            (name, address) = Self.splitCombined(only)
         }
-        if name == nil, address == nil, let label {
-            if Self.looksLikeAddress(label) { address = label } else { name = label }
-        }
+        if name == nil, address == nil, let label { (name, address) = Self.splitCombined(label) }
         var queries: [String] = []
         for candidate in [address.map(Self.streetPart), name] {
             guard let c = candidate?.trimmingCharacters(in: .whitespacesAndNewlines), !c.isEmpty,
@@ -51,6 +49,16 @@ public struct ParsedMapLink: Equatable, Sendable {
             queries.append(c)
         }
         return queries
+    }
+
+    /// Short links redirect to `?q=Sẻ Café, 22 Ng. 279 P. Giảng Võ, Ô Chợ Dừa, Hà Nội`: a name and
+    /// then the address in one string, with no coordinates anywhere. Split it back apart.
+    static func splitCombined(_ text: String) -> (name: String?, address: String?) {
+        let parts = text.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+        if parts.count >= 2, !parts[0].contains(where: \.isNumber), parts[1].contains(where: \.isNumber) {
+            return (parts[0], parts.dropFirst().joined(separator: ", "))
+        }
+        return looksLikeAddress(text) ? (nil, text) : (text, nil)
     }
 
     /// A digit (house number) or several comma-separated parts.

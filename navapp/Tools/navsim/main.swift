@@ -421,6 +421,10 @@ if alphaCheck {
     let shareText = MapLinkParser.parse("Phở Thìn\n13 P. Lò Đúc, Phạm Đình Hổ, Hai Bà Trưng, Hà Nội, Vietnam\nhttps://maps.app.goo.gl/abc123")
     check(shareText?.lookupQueries == ["13 P. Lò Đúc", "Phở Thìn"],
           "Share text: street first, then business name, never the whole text (got \(String(describing: shareText?.lookupQueries)))")
+    // A real maps.app.goo.gl link redirects to a ?q= with name and address and no coordinates.
+    let realShort = MapLinkParser.parse("https://www.google.com/maps?q=S%E1%BA%BB+Caf%C3%A9,+22+Ng.+279+P.+Gi%E1%BA%A3ng+V%C3%B5,+%C3%94+Ch%E1%BB%A3+D%E1%BB%ABa,+H%C3%A0+N%E1%BB%99i&ftid=0x3135ab0c1b75a3b5:0xbe571fdc09e7e2cf&entry=gps")
+    check(realShort?.coordinate == nil && realShort?.lookupQueries == ["22 Ng. 279 P. Giảng Võ", "Sẻ Café"],
+          "Resolved short link: no coordinates, street then name from q= (got \(String(describing: realShort?.lookupQueries)))")
     let nameOnly = MapLinkParser.parse("https://www.google.com/maps/place/Lotte+Center+Hanoi/")
     check(nameOnly?.lookupQueries == ["Lotte Center Hanoi"], "Place link with a name only searches the name")
     let near1 = OpenMapServices.Place(name: "Far", detail: "", coordinate: Coordinate(lat: 21.0400, lon: 105.8542))
