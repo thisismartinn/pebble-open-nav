@@ -212,18 +212,26 @@ final class SearchModel: NSObject, ObservableObject {
     ///  3. nothing, for a link with neither coordinates nor a findable name.
     private func place(for parsed: ParsedMapLink) async -> (place: OpenMapServices.Place, approximate: Bool)? {
         let target = parsed.coordinate
-        for text in parsed.lookupQueries {
-            let hits = await lookupPlaces(text)
-            guard let hit = LinkLookup.pick(from: hits, near: target) else { continue }
+        func result(_ hit: OpenMapServices.Place) -> (place: OpenMapServices.Place, approximate: Bool) {
             // The sender's pin is more exact than the hit's street-level point.
             let coordinate = (parsed.isExactPin ? target : nil) ?? hit.coordinate
             // Show the sender's name and address: Apple Maps / OSM know the street or alley but
-            // rarely the house number, which the hit's name would drop.
+            // often lack the house number, which the hit's own name would drop.
             return (OpenMapServices.Place(name: parsed.displayName ?? hit.name,
                                           detail: parsed.displayAddress ?? hit.detail,
                                           coordinate: coordinate),
                     target != nil && !parsed.isExactPin)
         }
+        // A hit carrying the house number ends the search. One for just the street or alley is
+        // kept as a last resort, so a later query (the business name) can still find the exact place.
+        var streetOnly: OpenMapServices.Place?
+        for text in parsed.lookupQueries {
+            let hits = await lookupPlaces(text)
+            let number = LinkLookup.houseNumber(in: text)
+            if let hit = LinkLookup.pick(from: hits, near: target, houseNumber: number) { return result(hit) }
+            if number != nil, streetOnly == nil { streetOnly = LinkLookup.pick(from: hits, near: target) }
+        }
+        if let hit = streetOnly { return result(hit) }
         guard let coord = target else { return nil }
 
         let label = parsed.displayName

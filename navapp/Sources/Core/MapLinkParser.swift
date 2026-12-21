@@ -131,12 +131,34 @@ public enum LinkLookup {
     public static let toleranceMeters = 200.0
 
     /// The hit nearest `target` within tolerance, or the first hit when there is no target.
-    public static func pick(from places: [OpenMapServices.Place], near target: Coordinate?) -> OpenMapServices.Place? {
-        guard let target else { return places.first }
-        return places
+    /// With a `houseNumber`, only hits that carry it count: a hit for just the street or alley
+    /// is not this address.
+    public static func pick(from places: [OpenMapServices.Place], near target: Coordinate?,
+                            houseNumber: String? = nil) -> OpenMapServices.Place? {
+        let candidates = houseNumber.map { number in places.filter { carries(number, in: $0) } } ?? places
+        guard let target else { return candidates.first }
+        return candidates
             .map { ($0, $0.coordinate.distance(to: target)) }
             .filter { $0.1 <= toleranceMeters }
             .min { $0.1 < $1.1 }?.0
+    }
+
+    /// "22/279" from "22/279 Giảng Võ"; nil when the query doesn't start with a house number.
+    public static func houseNumber(in query: String) -> String? {
+        guard let m = numberRegex.firstMatch(in: query, range: NSRange(query.startIndex..., in: query)),
+              let r = Range(m.range(at: 1), in: query) else { return nil }
+        return String(query[r])
+    }
+
+    private static let numberRegex = try! NSRegularExpression(
+        pattern: #"^(\d+[\p{L}]?(?:/\d+[\p{L}]?)*)\s+\S"#
+    )
+
+    /// Whether the hit's name or address contains `number` as a whole, not inside a longer number.
+    static func carries(_ number: String, in place: OpenMapServices.Place) -> Bool {
+        let text = place.name + " " + place.detail
+        let pattern = "(?<![\\d/])" + NSRegularExpression.escapedPattern(for: number) + "(?![\\d/])"
+        return text.range(of: pattern, options: [.regularExpression, .caseInsensitive]) != nil
     }
 }
 

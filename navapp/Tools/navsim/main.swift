@@ -441,6 +441,16 @@ if alphaCheck {
     let pin = Coordinate(lat: 21.0285, lon: 105.8542)
     check(LinkLookup.pick(from: [near1, near2], near: pin)?.name == "Close", "LinkLookup picks the hit nearest the link's pin")
     check(LinkLookup.pick(from: [near1], near: pin) == nil, "LinkLookup rejects a hit far from the pin: coordinates win")
+    let streetHit = OpenMapServices.Place(name: "Giảng Võ", detail: "Hà Nội", coordinate: Coordinate(lat: 21.0285, lon: 105.8542))
+    let exactHit = OpenMapServices.Place(name: "22/279 Giảng Võ", detail: "Hà Nội", coordinate: Coordinate(lat: 21.0286, lon: 105.8542))
+    check(LinkLookup.pick(from: [streetHit, exactHit], near: nil, houseNumber: "22/279")?.name == "22/279 Giảng Võ",
+          "A hit carrying the house number beats an earlier street-level hit")
+    check(LinkLookup.pick(from: [streetHit], near: nil, houseNumber: "22/279") == nil, "A street-only hit has no house number")
+    check(LinkLookup.pick(from: [OpenMapServices.Place(name: "122/279 Giảng Võ", detail: "", coordinate: pin)], near: nil, houseNumber: "22/279") == nil,
+          "22/279 is not found inside 122/279")
+    check(LinkLookup.houseNumber(in: "22/279 Giảng Võ") == "22/279" && LinkLookup.houseNumber(in: "269 Giảng Võ") == "269"
+          && LinkLookup.houseNumber(in: "Sẻ Café") == nil && LinkLookup.houseNumber(in: "7-Eleven") == nil,
+          "houseNumber(in:) reads the leading number only")
     check(LinkLookup.pick(from: [near1], near: nil)?.name == "Far", "LinkLookup without coordinates takes the first hit")
 
     let gmQLabel = MapLinkParser.parse("https://maps.google.com/?q=21.0285,105.8542(Ho+Hoan+Kiem)")
