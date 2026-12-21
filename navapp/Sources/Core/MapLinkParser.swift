@@ -43,7 +43,8 @@ public struct ParsedMapLink: Equatable, Sendable {
         }
         if name == nil, address == nil, let label { (name, address) = Self.splitCombined(label) }
         var queries: [String] = []
-        for candidate in [address.map(Self.streetPart), name] {
+        let street = address.map(Self.streetPart)
+        for candidate in (street.map(Self.alleyVariants) ?? []) + [name] {
             guard let c = candidate?.trimmingCharacters(in: .whitespacesAndNewlines), !c.isEmpty,
                   !queries.contains(where: { $0.caseInsensitiveCompare(c) == .orderedSame }) else { continue }
             queries.append(c)
@@ -64,6 +65,30 @@ public struct ParsedMapLink: Equatable, Sendable {
     /// A digit (house number) or several comma-separated parts.
     static func looksLikeAddress(_ text: String) -> Bool {
         text.contains(where: \.isNumber) || text.filter { $0 == "," }.count >= 2
+    }
+
+    private static let alleyRegex = try! NSRegularExpression(
+        pattern: #"^(\d+[\p{L}]?)\s+(?:(?:ngách|ngach|ngh\.?)\s+(\d+[\p{L}]?)\s+)?(?:ngõ|ngo|ng\.?|hẻm|hem)\s+(\d+[\p{L}]?)\s*(.*)$"#,
+        options: [.caseInsensitive]
+    )
+
+    /// Vietnamese alley addresses are written "22/279" (house 22 in ngõ 279), which Apple Maps and
+    /// Photon find, not Google's "22 Ng. 279 P. Giảng Võ". "22 Ng. 279 P. Giảng Võ" →
+    /// ["22/279 Giảng Võ", "22/279"]; house 22, ngách 5, ngõ 279 → "22/5/279". Other streets are unchanged.
+    static func alleyVariants(_ street: String) -> [String] {
+        let ns = street as NSString
+        guard let m = alleyRegex.firstMatch(in: street, range: NSRange(location: 0, length: ns.length)) else {
+            return [street]
+        }
+        func group(_ i: Int) -> String {
+            m.range(at: i).location == NSNotFound ? "" : ns.substring(with: m.range(at: i))
+        }
+        let number = [group(1), group(2), group(3)].filter { !$0.isEmpty }.joined(separator: "/")
+        // "P. Giảng Võ" / "Phố Giảng Võ" / "Đường Giảng Võ" → "Giảng Võ".
+        let road = group(4).replacingOccurrences(of: #"^(?:P\.|Phố|Đường|Đ\.)\s*"#, with: "",
+                                                  options: [.regularExpression, .caseInsensitive])
+            .trimmingCharacters(in: .whitespaces)
+        return road.isEmpty ? [number] : ["\(number) \(road)", number]
     }
 
     /// "13 P. Lò Đúc, Phạm Đình Hổ, Hà Nội" → "13 P. Lò Đúc".
