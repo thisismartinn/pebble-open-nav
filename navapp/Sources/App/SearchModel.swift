@@ -165,81 +165,88 @@ final class SearchModel: NSObject, ObservableObject {
             errorMessage = String(localized: "Couldn't read a location from this link.")
             return nil
         }
-
-        if let coord = parsed.coordinate {
-            let cleanLabel = parsed.label?.trimmingCharacters(in: .whitespacesAndNewlines)
-            let hasLabel = !(cleanLabel?.isEmpty ?? true)
-            let initialName = hasLabel
-                ? cleanLabel!
-                : String(format: "%.5f, %.5f", coord.lat, coord.lon)
-            let category = parsed.isExactPin
-                ? String(localized: "Shared Location")
-                : String(localized: "Approximate Area")
-
-            if let onAutoStart {
-                var finalName = initialName
-                var detail = ""
-                if let rev = try? await OpenMapServices.reverseGeocode(coord) {
-                    if !hasLabel, !rev.name.isEmpty { finalName = rev.name }
-                    detail = rev.detail
-                }
-                let place = OpenMapServices.Place(name: finalName, detail: detail, coordinate: coord)
-                reset()
-                onAutoStart(place)
-                return place
-            }
-
-            reverseTask?.cancel()
-            lookup?.cancel()
-            lookup = nil
-            searchTask?.cancel()
-            addressTask?.cancel()
-            completer.cancel()
-            suggestions = []
-            results = []
-            addressResults = []
-            lastSearch = nil
-            query = ""
-            detectedMapInput = nil
-            selectedFeature = nil
-
-            let details = PlaceDetails(
-                name: initialName,
-                category: category,
-                address: nil,
-                coordinate: CLLocationCoordinate2D(latitude: coord.lat, longitude: coord.lon)
-            )
-            let createdID = details.id
-            card = details
-            reverseTask = Task { [weak self] in
-                guard let rev = try? await OpenMapServices.reverseGeocode(coord),
-                      !Task.isCancelled else { return }
-                guard let self, var current = self.card, current.id == createdID else { return }
-                let resolvedAddress = rev.detail.isEmpty ? rev.name : rev.detail
-                if !resolvedAddress.isEmpty { current.address = resolvedAddress }
-                if !hasLabel, !rev.name.isEmpty { current.name = rev.name }
-                self.card = current
-            }
-            return details.place
-        }
-
-        if let label = parsed.label, !label.isEmpty {
-            if let onAutoStart {
-                guard let place = await resolveBestPlace(for: label) else {
-                    errorMessage = String(localized: "Couldn't find this place.")
-                    return nil
-                }
-                reset()
-                onAutoStart(place)
-                return place
-            }
-            query = label
-            search()
+        guard let found = await place(for: parsed) else {
+            errorMessage = parsed.coordinate == nil && parsed.lookupQueries.isEmpty
+                ? String(localized: "Couldn't read a location from this link.")
+                : String(localized: "Couldn't find this place.")
             return nil
         }
 
-        errorMessage = String(localized: "Couldn't read a location from this link.")
-        return nil
+        if let onAutoStart {
+            reset()
+            onAutoStart(found.place)
+            return found.place
+        }
+
+        reverseTask?.cancel()
+        lookup?.cancel()
+        lookup = nil
+        searchTask?.cancel()
+        addressTask?.cancel()
+        completer.cancel()
+        suggestions = []
+        results = []
+        addressResults = []
+        lastSearch = nil
+        query = ""
+        detectedMapInput = nil
+        selectedFeature = nil
+
+        let details = PlaceDetails(
+            name: found.place.name,
+            category: found.approximate ? String(localized: "Approximate Area") : String(localized: "Shared Location"),
+            address: found.place.detail.isEmpty ? nil : found.place.detail,
+            coordinate: CLLocationCoordinate2D(latitude: found.place.coordinate.lat,
+                                               longitude: found.place.coordinate.lon)
+        )
+        card = details
+        return details.place
+    }
+
+    /// Turns a parsed link into a place. In order:
+    ///  1. the street, then the business name, looked up in Apple Maps and Photon. When the link
+    ///     also has coordinates, a hit only counts if it lies within `LinkLookup.toleranceMeters`
+    ///     of them: otherwise those services have the wrong place, or not this one.
+    ///  2. the link's own coordinates, named from the link's label, else the reverse-geocoded
+    ///     name, else "Shared Location" (the coordinates go in the detail line).
+    ///  3. nothing, for a link with neither coordinates nor a findable name.
+    private func place(for parsed: ParsedMapLink) async -> (place: OpenMapServices.Place, approximate: Bool)? {
+        let target = parsed.coordinate
+        for text in parsed.lookupQueries {
+            let hits = await lookupPlaces(text)
+            guard let hit = LinkLookup.pick(from: hits, near: target) else { continue }
+            // The sender's pin is more exact than the hit's street-level point.
+            let coordinate = (parsed.isExactPin ? target : nil) ?? hit.coordinate
+            return (OpenMapServices.Place(name: hit.name, detail: hit.detail, coordinate: coordinate),
+                    target != nil && !parsed.isExactPin)
+        }
+        guard let coord = target else { return nil }
+
+        let label = parsed.lookupQueries.last  // the business name if any, else the street
+        let reverse = try? await OpenMapServices.reverseGeocode(coord)
+        var reverseName = reverse?.name ?? ""
+        if reverseName == String(localized: "Unnamed place") { reverseName = "" }
+        let coordText = String(format: "%.5f, %.5f", coord.lat, coord.lon)
+        let name = label ?? (reverseName.isEmpty ? String(localized: "Shared Location") : reverseName)
+        let reverseDetail = reverse?.detail ?? ""
+        let detail = reverseDetail.isEmpty ? coordText : reverseDetail
+        return (OpenMapServices.Place(name: name, detail: detail, coordinate: coord), !parsed.isExactPin)
+    }
+
+    /// Apple Maps and Photon hits for `text`, Photon first for a house-number address.
+    private func lookupPlaces(_ text: String) async -> [OpenMapServices.Place] {
+        let request = MKLocalSearch.Request()
+        request.naturalLanguageQuery = text
+        request.resultTypes = [.address, .pointOfInterest]
+        if let near { request.region = region(around: near) }
+        let bias = near.map { Coordinate($0.coordinate) }
+        let withPhoton = Self.startsWithHouseNumber(text)
+        async let apple = Self.appleSearch(request)
+        async let photon = withPhoton ? Self.photonSearch(text, near: bias) : .success([])
+        let (appleResult, photonResult) = await (apple, photon)
+        let applePlaces = (try? appleResult.get()) ?? []
+        let photonPlaces = (try? photonResult.get()) ?? []
+        return withPhoton ? photonPlaces + applePlaces : applePlaces + photonPlaces
     }
 
     /// Resolves a free-form destination string, house-number address, or map link to a single Place.
@@ -247,39 +254,12 @@ final class SearchModel: NSObject, ObservableObject {
         let text = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return nil }
 
-        var searchText = text
-        if MapLinkParser.parse(text) != nil, let parsed = await MapLinkParser.resolve(text) {
-            if let coord = parsed.coordinate {
-                let cleanLabel = parsed.label?.trimmingCharacters(in: .whitespacesAndNewlines)
-                let hasLabel = !(cleanLabel?.isEmpty ?? true)
-                var name = hasLabel
-                    ? cleanLabel!
-                    : String(format: "%.5f, %.5f", coord.lat, coord.lon)
-                var detail = ""
-                if let rev = try? await OpenMapServices.reverseGeocode(coord) {
-                    if !hasLabel, !rev.name.isEmpty { name = rev.name }
-                    detail = rev.detail
-                }
-                return OpenMapServices.Place(name: name, detail: detail, coordinate: coord)
-            }
-            guard let label = parsed.label, !label.isEmpty else { return nil }
-            searchText = label
+        if MapLinkParser.parse(text) != nil {
+            guard let parsed = await MapLinkParser.resolve(text) else { return nil }
+            return await place(for: parsed)?.place
         }
-
-        let request = MKLocalSearch.Request()
-        request.naturalLanguageQuery = searchText
-        request.resultTypes = [.address, .pointOfInterest]
-        if let near { request.region = region(around: near) }
-        let bias = near.map { Coordinate($0.coordinate) }
-        let withPhoton = Self.startsWithHouseNumber(searchText)
-        let queryText = searchText
-
-        async let apple = Self.appleSearch(request)
-        async let photon = withPhoton ? Self.photonSearch(queryText, near: bias) : .success([])
-        let (appleResult, photonResult) = await (apple, photon)
-        let applePlaces = (try? appleResult.get()) ?? []
-        let photonPlaces = (try? photonResult.get()) ?? []
-        return withPhoton ? (photonPlaces.first ?? applePlaces.first) : (applePlaces.first ?? photonPlaces.first)
+        let hits = await lookupPlaces(text)
+        return hits.first
     }
 
     private static func appleSearch(_ request: MKLocalSearch.Request) async -> Result<[OpenMapServices.Place], Error> {

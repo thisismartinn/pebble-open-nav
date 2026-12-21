@@ -418,6 +418,18 @@ if alphaCheck {
     check(near(gmDirPath?.coordinate, 21.0285, 105.8542),
           "Google /maps/dir//<lat>,<lon> path destination (got \(String(describing: gmDirPath)))")
 
+    let shareText = MapLinkParser.parse("Phở Thìn\n13 P. Lò Đúc, Phạm Đình Hổ, Hai Bà Trưng, Hà Nội, Vietnam\nhttps://maps.app.goo.gl/abc123")
+    check(shareText?.lookupQueries == ["13 P. Lò Đúc", "Phở Thìn"],
+          "Share text: street first, then business name, never the whole text (got \(String(describing: shareText?.lookupQueries)))")
+    let nameOnly = MapLinkParser.parse("https://www.google.com/maps/place/Lotte+Center+Hanoi/")
+    check(nameOnly?.lookupQueries == ["Lotte Center Hanoi"], "Place link with a name only searches the name")
+    let near1 = OpenMapServices.Place(name: "Far", detail: "", coordinate: Coordinate(lat: 21.0400, lon: 105.8542))
+    let near2 = OpenMapServices.Place(name: "Close", detail: "", coordinate: Coordinate(lat: 21.0286, lon: 105.8543))
+    let pin = Coordinate(lat: 21.0285, lon: 105.8542)
+    check(LinkLookup.pick(from: [near1, near2], near: pin)?.name == "Close", "LinkLookup picks the hit nearest the link's pin")
+    check(LinkLookup.pick(from: [near1], near: pin) == nil, "LinkLookup rejects a hit far from the pin: coordinates win")
+    check(LinkLookup.pick(from: [near1], near: nil)?.name == "Far", "LinkLookup without coordinates takes the first hit")
+
     let gmQLabel = MapLinkParser.parse("https://maps.google.com/?q=21.0285,105.8542(Ho+Hoan+Kiem)")
     check(near(gmQLabel?.coordinate, 21.0285, 105.8542) && gmQLabel?.isExactPin == true && gmQLabel?.label == "Ho Hoan Kiem",
           "Google ?q=lat,lon(Label) extracts exact pin and label")

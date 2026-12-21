@@ -11,12 +11,72 @@ public struct ParsedMapLink: Equatable, Sendable {
     public let label: String?
     /// Non-nil when a short link needs HTTP redirect resolution first.
     public let shortURL: URL?
+    /// The lines of shared text around the link, e.g. ["Phở Thìn", "13 P. Lò Đúc, Hai Bà Trưng, Hà Nội"].
+    public let textLines: [String]
 
-    public init(coordinate: Coordinate?, isExactPin: Bool, label: String? = nil, shortURL: URL? = nil) {
+    public init(coordinate: Coordinate?, isExactPin: Bool, label: String? = nil, shortURL: URL? = nil,
+                textLines: [String] = []) {
         self.coordinate = coordinate
         self.isExactPin = isExactPin
         self.label = label
         self.shortURL = shortURL
+        self.textLines = textLines
+    }
+
+    func withTextLines(_ lines: [String]) -> ParsedMapLink {
+        ParsedMapLink(coordinate: coordinate, isExactPin: isExactPin, label: label, shortURL: shortURL,
+                      textLines: lines)
+    }
+
+    /// What to search Photon / Apple Maps for, best first: the street (with house number)
+    /// from the address, then the business name. Never the whole shared text, which
+    /// those services match badly: "Phở Thìn, 13 P. Lò Đúc, Phạm Đình Hổ, Hai Bà Trưng, Hà Nội".
+    public var lookupQueries: [String] {
+        var name: String?
+        var address: String?
+        if textLines.count >= 2 {
+            // Google shares "Name\nAddress\nlink".
+            name = textLines[0]
+            address = textLines[1]
+        } else if let only = textLines.first ?? label {
+            if Self.looksLikeAddress(only) { address = only } else { name = only }
+        }
+        if name == nil, address == nil, let label {
+            if Self.looksLikeAddress(label) { address = label } else { name = label }
+        }
+        var queries: [String] = []
+        for candidate in [address.map(Self.streetPart), name] {
+            guard let c = candidate?.trimmingCharacters(in: .whitespacesAndNewlines), !c.isEmpty,
+                  !queries.contains(where: { $0.caseInsensitiveCompare(c) == .orderedSame }) else { continue }
+            queries.append(c)
+        }
+        return queries
+    }
+
+    /// A digit (house number) or several comma-separated parts.
+    static func looksLikeAddress(_ text: String) -> Bool {
+        text.contains(where: \.isNumber) || text.filter { $0 == "," }.count >= 2
+    }
+
+    /// "13 P. Lò Đúc, Phạm Đình Hổ, Hà Nội" → "13 P. Lò Đúc".
+    static func streetPart(_ address: String) -> String {
+        address.split(separator: ",", maxSplits: 1).first.map { String($0) } ?? address
+    }
+}
+
+/// Which search hit to trust for a link.
+public enum LinkLookup {
+    /// A hit this close to the link's own coordinates is the same place; further, and
+    /// Apple Maps / OSM matched something else, so the coordinates win.
+    public static let toleranceMeters = 200.0
+
+    /// The hit nearest `target` within tolerance, or the first hit when there is no target.
+    public static func pick(from places: [OpenMapServices.Place], near target: Coordinate?) -> OpenMapServices.Place? {
+        guard let target else { return places.first }
+        return places
+            .map { ($0, $0.coordinate.distance(to: target)) }
+            .filter { $0.1 <= toleranceMeters }
+            .min { $0.1 < $1.1 }?.0
     }
 }
 
@@ -143,7 +203,8 @@ public enum MapLinkParser {
 
         // 3. Extract first http/https URL from share text and keep surrounding text as fallback label.
         guard let extracted = extractFirstURL(from: trimmed) else { return nil }
-        return parseURL(extracted.url, fallbackLabel: extracted.fallbackLabel, depth: 0)
+        return parseURL(extracted.url, fallbackLabel: extracted.fallbackLabel, depth: 0)?
+            .withTextLines(extracted.lines)
     }
 
     /// Parses `rawInput` and, if it is a short map link (`maps.app.goo.gl`, `goo.gl/maps`, etc.),
@@ -151,7 +212,10 @@ public enum MapLinkParser {
     public static func resolve(_ rawInput: String) async -> ParsedMapLink? {
         guard let initial = parse(rawInput) else { return nil }
         guard let shortURL = initial.shortURL else { return initial }
+        return await followShortLink(initial, shortURL: shortURL).withTextLines(initial.textLines)
+    }
 
+    private static func followShortLink(_ initial: ParsedMapLink, shortURL: URL) async -> ParsedMapLink {
         let tracker = RedirectTracker()
         var request = URLRequest(url: shortURL)
         request.httpMethod = "GET"
@@ -404,7 +468,7 @@ public enum MapLinkParser {
         return false
     }
 
-    private static func extractFirstURL(from text: String) -> (url: URL, fallbackLabel: String?)? {
+    private static func extractFirstURL(from text: String) -> (url: URL, fallbackLabel: String?, lines: [String])? {
         let ns = text as NSString
         guard let match = urlInTextRegex.firstMatch(in: text, range: NSRange(location: 0, length: ns.length)) else {
             return nil
@@ -432,7 +496,13 @@ public enum MapLinkParser {
             .trimmingCharacters(in: CharacterSet(charactersIn: "-–—:,|"))
             .trimmingCharacters(in: .whitespacesAndNewlines)
         let fallback: String? = (!remainder.isEmpty && remainder.count <= 120) ? remainder : nil
-        return (url, fallback)
+        let lines = (before + "\n" + after)
+            .split(whereSeparator: \.isNewline)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines)
+                .trimmingCharacters(in: CharacterSet(charactersIn: "-–—:|")) }
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty && $0.count <= 200 }
+        return (url, fallback, lines)
     }
 
     private static func extractPlaceLabel(
