@@ -429,6 +429,11 @@ if alphaCheck {
     check(ParsedMapLink.normalizedStreet("5B Ngách 12 Ngõ 34 Phố Tây Sơn") == "5B/12/34 Phố Tây Sơn", "ngách + ngõ → house/ngách/ngõ")
     check(ParsedMapLink.normalizedStreet("13 P. Lò Đúc") == "13 Lò Đúc", "P. prefix dropped from a plain street")
     check(ParsedMapLink.normalizedStreet("13 Lò Đúc") == "13 Lò Đúc", "A street without a prefix is unchanged")
+    check(realShort?.displayName == "Sẻ Café" && realShort?.displayAddress == "22 Ng. 279 P. Giảng Võ, Ô Chợ Dừa, Hà Nội",
+          "Place shows the sender's name and full address, with the house number (got \(String(describing: realShort?.displayName)) / \(String(describing: realShort?.displayAddress)))")
+    let streetOnly = MapLinkParser.parse("269 P. Giảng Võ, Ô Chợ Dừa, Hà Nội\nhttps://maps.app.goo.gl/x")
+    check(streetOnly?.displayName == "269 Giảng Võ" && streetOnly?.lookupQueries == ["269 Giảng Võ"],
+          "Address-only share names the place by street and number (got \(String(describing: streetOnly?.displayName)))")
     let nameOnly = MapLinkParser.parse("https://www.google.com/maps/place/Lotte+Center+Hanoi/")
     check(nameOnly?.lookupQueries == ["Lotte Center Hanoi"], "Place link with a name only searches the name")
     let near1 = OpenMapServices.Place(name: "Far", detail: "", coordinate: Coordinate(lat: 21.0400, lon: 105.8542))

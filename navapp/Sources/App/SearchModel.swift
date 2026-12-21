@@ -217,19 +217,23 @@ final class SearchModel: NSObject, ObservableObject {
             guard let hit = LinkLookup.pick(from: hits, near: target) else { continue }
             // The sender's pin is more exact than the hit's street-level point.
             let coordinate = (parsed.isExactPin ? target : nil) ?? hit.coordinate
-            return (OpenMapServices.Place(name: hit.name, detail: hit.detail, coordinate: coordinate),
+            // Show the sender's name and address: Apple Maps / OSM know the street or alley but
+            // rarely the house number, which the hit's name would drop.
+            return (OpenMapServices.Place(name: parsed.displayName ?? hit.name,
+                                          detail: parsed.displayAddress ?? hit.detail,
+                                          coordinate: coordinate),
                     target != nil && !parsed.isExactPin)
         }
         guard let coord = target else { return nil }
 
-        let label = parsed.lookupQueries.last  // the business name if any, else the street
+        let label = parsed.displayName
         let reverse = try? await OpenMapServices.reverseGeocode(coord)
         var reverseName = reverse?.name ?? ""
         if reverseName == String(localized: "Unnamed place") { reverseName = "" }
         let coordText = String(format: "%.5f, %.5f", coord.lat, coord.lon)
         let name = label ?? (reverseName.isEmpty ? String(localized: "Shared Location") : reverseName)
         let reverseDetail = reverse?.detail ?? ""
-        let detail = reverseDetail.isEmpty ? coordText : reverseDetail
+        let detail = parsed.displayAddress ?? (reverseDetail.isEmpty ? coordText : reverseDetail)
         return (OpenMapServices.Place(name: name, detail: detail, coordinate: coord), !parsed.isExactPin)
     }
 

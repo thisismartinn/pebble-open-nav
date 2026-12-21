@@ -28,10 +28,8 @@ public struct ParsedMapLink: Equatable, Sendable {
                       textLines: lines)
     }
 
-    /// What to search Photon / Apple Maps for, best first: the street (with house number)
-    /// from the address, then the business name. Never the whole shared text, which
-    /// those services match badly: "Phở Thìn, 13 P. Lò Đúc, Phạm Đình Hổ, Hai Bà Trưng, Hà Nội".
-    public var lookupQueries: [String] {
+    /// The business name and the address the link's text gives, either of which may be missing.
+    var nameAndAddress: (name: String?, address: String?) {
         var name: String?
         var address: String?
         if textLines.count >= 2 {
@@ -42,6 +40,27 @@ public struct ParsedMapLink: Equatable, Sendable {
             (name, address) = Self.splitCombined(only)
         }
         if name == nil, address == nil, let label { (name, address) = Self.splitCombined(label) }
+        return (name, address)
+    }
+
+    /// What to show for the place: the sender's own words, which keep the house number that
+    /// Apple Maps / OSM hits often lack. The business name, else the street with its number.
+    public var displayName: String? {
+        let (name, address) = nameAndAddress
+        let shown = name ?? address.map { Self.normalizedStreet(Self.streetPart($0)) }
+        return shown?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
+    }
+
+    /// The full address from the link's text, as Google wrote it.
+    public var displayAddress: String? {
+        nameAndAddress.address?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
+    }
+
+    /// What to search Photon / Apple Maps for, best first: the street (with house number)
+    /// from the address, then the business name. Never the whole shared text, which
+    /// those services match badly: "Phở Thìn, 13 P. Lò Đúc, Phạm Đình Hổ, Hai Bà Trưng, Hà Nội".
+    public var lookupQueries: [String] {
+        let (name, address) = nameAndAddress
         var queries: [String] = []
         let street = address.map(Self.streetPart)
         for candidate in [street.map(Self.normalizedStreet), name] {
@@ -732,4 +751,8 @@ public enum MapLinkParser {
             completionHandler(allowFollow ? request : nil)
         }
     }
+}
+
+private extension String {
+    var nonEmpty: String? { isEmpty ? nil : self }
 }
