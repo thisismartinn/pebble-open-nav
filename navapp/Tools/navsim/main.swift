@@ -419,15 +419,16 @@ if alphaCheck {
           "Google /maps/dir//<lat>,<lon> path destination (got \(String(describing: gmDirPath)))")
 
     let shareText = MapLinkParser.parse("Phở Thìn\n13 P. Lò Đúc, Phạm Đình Hổ, Hai Bà Trưng, Hà Nội, Vietnam\nhttps://maps.app.goo.gl/abc123")
-    check(shareText?.lookupQueries == ["13 P. Lò Đúc", "Phở Thìn"],
+    check(shareText?.lookupQueries == ["13 Lò Đúc", "Phở Thìn"],
           "Share text: street first, then business name, never the whole text (got \(String(describing: shareText?.lookupQueries)))")
     // A real maps.app.goo.gl link redirects to a ?q= with name and address and no coordinates.
     let realShort = MapLinkParser.parse("https://www.google.com/maps?q=S%E1%BA%BB+Caf%C3%A9,+22+Ng.+279+P.+Gi%E1%BA%A3ng+V%C3%B5,+%C3%94+Ch%E1%BB%A3+D%E1%BB%ABa,+H%C3%A0+N%E1%BB%99i&ftid=0x3135ab0c1b75a3b5:0xbe571fdc09e7e2cf&entry=gps")
-    check(realShort?.coordinate == nil && realShort?.lookupQueries == ["22/279 Giảng Võ", "22/279", "Sẻ Café"],
+    check(realShort?.coordinate == nil && realShort?.lookupQueries == ["22/279 Giảng Võ", "Sẻ Café"],
           "Resolved short link: no coordinates, alley as 22/279, then name from q= (got \(String(describing: realShort?.lookupQueries)))")
-    check(ParsedMapLink.alleyVariants("22 Ngõ 279 Giảng Võ") == ["22/279 Giảng Võ", "22/279"], "ngõ → house/ngõ")
-    check(ParsedMapLink.alleyVariants("5B Ngách 12 Ngõ 34 Phố Tây Sơn") == ["5B/12/34 Tây Sơn", "5B/12/34"], "ngách + ngõ → house/ngách/ngõ")
-    check(ParsedMapLink.alleyVariants("13 P. Lò Đúc") == ["13 P. Lò Đúc"], "A plain street is unchanged")
+    check(ParsedMapLink.normalizedStreet("22 Ngõ 279 Giảng Võ") == "22/279 Giảng Võ", "ngõ → house/ngõ")
+    check(ParsedMapLink.normalizedStreet("5B Ngách 12 Ngõ 34 Phố Tây Sơn") == "5B/12/34 Phố Tây Sơn", "ngách + ngõ → house/ngách/ngõ")
+    check(ParsedMapLink.normalizedStreet("13 P. Lò Đúc") == "13 Lò Đúc", "P. prefix dropped from a plain street")
+    check(ParsedMapLink.normalizedStreet("13 Lò Đúc") == "13 Lò Đúc", "A street without a prefix is unchanged")
     let nameOnly = MapLinkParser.parse("https://www.google.com/maps/place/Lotte+Center+Hanoi/")
     check(nameOnly?.lookupQueries == ["Lotte Center Hanoi"], "Place link with a name only searches the name")
     let near1 = OpenMapServices.Place(name: "Far", detail: "", coordinate: Coordinate(lat: 21.0400, lon: 105.8542))

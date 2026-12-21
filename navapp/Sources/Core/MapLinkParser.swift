@@ -44,7 +44,7 @@ public struct ParsedMapLink: Equatable, Sendable {
         if name == nil, address == nil, let label { (name, address) = Self.splitCombined(label) }
         var queries: [String] = []
         let street = address.map(Self.streetPart)
-        for candidate in (street.map(Self.alleyVariants) ?? []) + [name] {
+        for candidate in [street.map(Self.normalizedStreet), name] {
             guard let c = candidate?.trimmingCharacters(in: .whitespacesAndNewlines), !c.isEmpty,
                   !queries.contains(where: { $0.caseInsensitiveCompare(c) == .orderedSame }) else { continue }
             queries.append(c)
@@ -72,23 +72,31 @@ public struct ParsedMapLink: Equatable, Sendable {
         options: [.caseInsensitive]
     )
 
-    /// Vietnamese alley addresses are written "22/279" (house 22 in ngõ 279), which Apple Maps and
-    /// Photon find, not Google's "22 Ng. 279 P. Giảng Võ". "22 Ng. 279 P. Giảng Võ" →
-    /// ["22/279 Giảng Võ", "22/279"]; house 22, ngách 5, ngõ 279 → "22/5/279". Other streets are unchanged.
-    static func alleyVariants(_ street: String) -> [String] {
+    /// Street text as Apple Maps and Photon expect it. Alleys are written "22/279" (house 22 in
+    /// ngõ 279), not Google's "22 Ng. 279 P. Giảng Võ" → "22/279 Giảng Võ"; house 22, ngách 5,
+    /// ngõ 279 → "22/5/279". Google's "P." / "Đ." road abbreviation goes too: "13 P. Lò Đúc" → "13 Lò Đúc". Full words (Phố, Đường) stay: "Phố Huế" is the street's name.
+    static func normalizedStreet(_ street: String) -> String {
+        func withoutPrefix(_ road: String) -> String {
+            road.replacingOccurrences(of: #"^(?:P\.|Đ\.)\s*"#, with: "",
+                                      options: [.regularExpression, .caseInsensitive])
+                .trimmingCharacters(in: .whitespaces)
+        }
         let ns = street as NSString
-        guard let m = alleyRegex.firstMatch(in: street, range: NSRange(location: 0, length: ns.length)) else {
-            return [street]
+        if let m = alleyRegex.firstMatch(in: street, range: NSRange(location: 0, length: ns.length)) {
+            func group(_ i: Int) -> String {
+                m.range(at: i).location == NSNotFound ? "" : ns.substring(with: m.range(at: i))
+            }
+            let number = [group(1), group(2), group(3)].filter { !$0.isEmpty }.joined(separator: "/")
+            let road = withoutPrefix(group(4))
+            return road.isEmpty ? number : "\(number) \(road)"
         }
-        func group(_ i: Int) -> String {
-            m.range(at: i).location == NSNotFound ? "" : ns.substring(with: m.range(at: i))
+        // "13 P. Lò Đúc": the number, then the road without its prefix.
+        let parts = street.split(separator: " ", maxSplits: 1).map(String.init)
+        if parts.count == 2, parts[0].first?.isNumber == true {
+            let road = withoutPrefix(parts[1])
+            return road.isEmpty ? street : "\(parts[0]) \(road)"
         }
-        let number = [group(1), group(2), group(3)].filter { !$0.isEmpty }.joined(separator: "/")
-        // "P. Giảng Võ" / "Phố Giảng Võ" / "Đường Giảng Võ" → "Giảng Võ".
-        let road = group(4).replacingOccurrences(of: #"^(?:P\.|Phố|Đường|Đ\.)\s*"#, with: "",
-                                                  options: [.regularExpression, .caseInsensitive])
-            .trimmingCharacters(in: .whitespaces)
-        return road.isEmpty ? [number] : ["\(number) \(road)", number]
+        return withoutPrefix(street)
     }
 
     /// "13 P. Lò Đúc, Phạm Đình Hổ, Hà Nội" → "13 P. Lò Đúc".
