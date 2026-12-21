@@ -411,6 +411,13 @@ if alphaCheck {
     check(near(gmDir?.coordinate, 21.0322, 105.8126) && gmDir?.isExactPin == true && gmDir?.label == "Lotte Center",
           "Google /dir/ picks last !3d!4d pair and destination label (got \(String(describing: gmDir)))")
 
+    let gmPath = MapLinkParser.parse("https://www.google.com/maps/search/21.0285,+105.8542")
+    check(near(gmPath?.coordinate, 21.0285, 105.8542) && gmPath?.isExactPin == true,
+          "Google /maps/search/<lat>,<lon> path pin (got \(String(describing: gmPath)))")
+    let gmDirPath = MapLinkParser.parse("https://www.google.com/maps/dir//21.0285,105.8542/")
+    check(near(gmDirPath?.coordinate, 21.0285, 105.8542),
+          "Google /maps/dir//<lat>,<lon> path destination (got \(String(describing: gmDirPath)))")
+
     let gmQLabel = MapLinkParser.parse("https://maps.google.com/?q=21.0285,105.8542(Ho+Hoan+Kiem)")
     check(near(gmQLabel?.coordinate, 21.0285, 105.8542) && gmQLabel?.isExactPin == true && gmQLabel?.label == "Ho Hoan Kiem",
           "Google ?q=lat,lon(Label) extracts exact pin and label")

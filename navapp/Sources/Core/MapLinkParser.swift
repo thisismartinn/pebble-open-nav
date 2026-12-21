@@ -49,6 +49,16 @@ public enum MapLinkParser {
     private static let atViewportRegex = try! NSRegularExpression(
         pattern: #"@(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)"#
     )
+    /// Dropped-pin links put the coordinates in the path: `/maps/search/21.03,105.81`,
+    /// `/maps/place/21.03,+105.81`, `/maps/dir//21.03,105.81`.
+    private static let pathCoordsRegex = try! NSRegularExpression(
+        pattern: #"/(?:search|place|dir)/(?:[^/]*/)*?(-?\d{1,2}\.\d+),\+?\s*(-?\d{1,3}\.\d+)(?:/|$)"#
+    )
+    /// Short-link pages embed a static map image: `staticmap?center=21.03%2C105.81`.
+    private static let staticMapCenterRegex = try! NSRegularExpression(
+        pattern: #"(?:center|markers)=(?:[a-z:|]*)?(-?\d{1,2}\.\d+)(?:%2C|,)(-?\d{1,3}\.\d+)"#,
+        options: [.caseInsensitive]
+    )
     private static let osmFragmentRegex = try! NSRegularExpression(
         pattern: #"map=\d+(?:\.\d+)?/(-?\d+(?:\.\d+)?)/(-?\d+(?:\.\d+)?)"#
     )
@@ -237,6 +247,15 @@ public enum MapLinkParser {
             }
         }
 
+        // Priority 1b: coordinates in the path of a dropped-pin link.
+        if coordinate == nil, isGoogleMaps {
+            let decodedPath = path.removingPercentEncoding ?? path
+            if let pin = firstMatchCoordinate(in: decodedPath, regex: pathCoordsRegex) {
+                coordinate = pin
+                isExactPin = true
+            }
+        }
+
         // Priority 2: Explicit query parameters.
         let coordKeys = ["destination", "daddr", "q", "query", "ll", "coordinate", "sll", "center"]
         for key in coordKeys {
@@ -347,6 +366,10 @@ public enum MapLinkParser {
 
         if let pin = lastMatchCoordinate(in: normalized, regex: bangPinRegex) {
             return ParsedMapLink(coordinate: pin, isExactPin: true, label: fallbackLabel, shortURL: nil)
+        }
+        // og:image / static map of the place: centred on it.
+        if let centre = firstMatchCoordinate(in: normalized, regex: staticMapCenterRegex) {
+            return ParsedMapLink(coordinate: centre, isExactPin: false, label: fallbackLabel, shortURL: nil)
         }
         return nil
     }
