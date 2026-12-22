@@ -170,7 +170,44 @@ final class SearchModel: NSObject, ObservableObject {
             errorMessage = String(localized: "Couldn't read a location from this link.")
             return nil
         }
-        guard let found = await place(for: parsed) else {
+        var found = await place(for: parsed)
+
+        // Fallback B: if Apple Maps / OSM couldn't find an exact pin and the link had no coordinates,
+        // briefly load the resolved Google Maps URL in an off-screen WKWebView to extract the pin.
+        if parsed.coordinate == nil,
+           (found == nil || found?.approximate == true),
+           let webURL = parsed.resolvedURL ?? parsed.shortURL,
+           let webCoord = await WebMapResolver.resolveCoordinate(for: webURL) {
+            let coordText = String(format: "%.5f, %.5f", webCoord.lat, webCoord.lon)
+            let name: String
+            let detail: String
+            if let displayName = parsed.displayName {
+                name = displayName
+                detail = parsed.displayAddress ?? found?.place.detail ?? coordText
+            } else if let existing = found {
+                name = existing.place.name
+                detail = parsed.displayAddress ?? existing.place.detail
+            } else {
+                let reverse = try? await OpenMapServices.reverseGeocode(webCoord)
+                var revName = reverse?.name ?? ""
+                if revName == String(localized: "Unnamed place") { revName = "" }
+                name = revName.isEmpty ? String(localized: "Shared Location") : revName
+                let revDetail = reverse?.detail ?? ""
+                detail = parsed.displayAddress ?? (revDetail.isEmpty ? coordText : revDetail)
+            }
+            found = (OpenMapServices.Place(name: name, detail: detail, coordinate: webCoord), false)
+        }
+
+        guard let found else {
+            // Fallback D: if we parsed a place name or street from the link, pre-fill search so
+            // the rider can pick the right result in one tap instead of hitting a dead-end error.
+            if let fallbackQuery = [parsed.businessName, parsed.normalizedAddressStreet, parsed.displayName]
+                .compactMap({ $0?.trimmingCharacters(in: .whitespacesAndNewlines) })
+                .first(where: { !$0.isEmpty && MapLinkParser.parse($0) == nil }) {
+                query = fallbackQuery
+                search()
+                return nil
+            }
             errorMessage = parsed.coordinate == nil && parsed.lookupQueries.isEmpty
                 ? String(localized: "Couldn't read a location from this link.")
                 : String(localized: "Couldn't find this place.")

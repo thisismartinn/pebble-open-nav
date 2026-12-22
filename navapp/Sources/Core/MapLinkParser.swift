@@ -11,21 +11,24 @@ public struct ParsedMapLink: Equatable, Sendable {
     public let label: String?
     /// Non-nil when a short link needs HTTP redirect resolution first.
     public let shortURL: URL?
+    /// The resolved non-shortener map URL (e.g. `https://maps.google.com?q=...&ftid=...`), if available.
+    public let resolvedURL: URL?
     /// The lines of shared text around the link, e.g. ["Phở Thìn", "13 P. Lò Đúc, Hai Bà Trưng, Hà Nội"].
     public let textLines: [String]
 
     public init(coordinate: Coordinate?, isExactPin: Bool, label: String? = nil, shortURL: URL? = nil,
-                textLines: [String] = []) {
+                resolvedURL: URL? = nil, textLines: [String] = []) {
         self.coordinate = coordinate
         self.isExactPin = isExactPin
         self.label = label
         self.shortURL = shortURL
+        self.resolvedURL = resolvedURL
         self.textLines = textLines
     }
 
     func withTextLines(_ lines: [String]) -> ParsedMapLink {
         ParsedMapLink(coordinate: coordinate, isExactPin: isExactPin, label: label, shortURL: shortURL,
-                      textLines: lines)
+                      resolvedURL: resolvedURL, textLines: lines)
     }
 
     /// The business name and the address the link's text gives, either of which may be missing.
@@ -650,6 +653,12 @@ public enum MapLinkParser {
 
     private static func followShortLink(_ initial: ParsedMapLink, shortURL: URL) async -> ParsedMapLink {
         let tracker = RedirectTracker()
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 8
+        config.timeoutIntervalForResource = 10
+        let session = URLSession(configuration: config, delegate: tracker, delegateQueue: nil)
+        defer { session.invalidateAndCancel() }
+
         var request = URLRequest(url: shortURL)
         request.httpMethod = "GET"
         request.timeoutInterval = 8
@@ -658,7 +667,7 @@ public enum MapLinkParser {
         var responseData: Data?
         var finalURL: URL?
         do {
-            let (data, response) = try await URLSession.shared.data(for: request, delegate: tracker)
+            let (data, response) = try await session.data(for: request)
             responseData = data
             finalURL = tracker.bestURL ?? response.url
         } catch {
@@ -700,8 +709,14 @@ public enum MapLinkParser {
         let lowerPath = path.lowercased()
         let items = components?.queryItems ?? []
 
-        // 4. Unwrap Google consent / redirect wrappers.
+        // 4. Unwrap Google consent / rate-limit / redirect wrappers.
         if host == "consent.google.com" || host.hasPrefix("consent.google.") {
+            if let target = queryValue("continue", in: items),
+               let unwrapped = URL(string: target) {
+                return parseURL(unwrapped, fallbackLabel: fallbackLabel, depth: depth + 1)
+            }
+        }
+        if isGoogleDomain(host) && (lowerPath == "/sorry/index" || lowerPath.hasPrefix("/sorry/")) {
             if let target = queryValue("continue", in: items),
                let unwrapped = URL(string: target) {
                 return parseURL(unwrapped, fallbackLabel: fallbackLabel, depth: depth + 1)
@@ -802,7 +817,8 @@ public enum MapLinkParser {
         )
 
         guard coordinate != nil || label != nil else { return nil }
-        return ParsedMapLink(coordinate: coordinate, isExactPin: isExactPin, label: label, shortURL: nil)
+        return ParsedMapLink(coordinate: coordinate, isExactPin: isExactPin, label: label,
+                             shortURL: nil, resolvedURL: url)
     }
 
     private static func parseGeoURI(_ raw: String) -> ParsedMapLink? {
@@ -893,6 +909,40 @@ public enum MapLinkParser {
             return Coordinate(lat: lat, lon: lon)
         }
         return nil
+    }
+
+    private static let zoomedAtViewportRegex = try! NSRegularExpression(
+        pattern: #"@(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?),(\d+(?:\.\d+)?)z"#,
+        options: [.caseInsensitive]
+    )
+
+    /// Extracts a place-level coordinate from a live Google Maps web URL or DOM snippet
+    /// (used by the hidden `WKWebView` fallback). Prefers exact `!3d!4d` pins, then zoomed-in
+    /// `@lat,lon,<zoom>z` (`zoom >= 13`) or zoomed-in `staticmap` centers, ignoring default
+    /// world/country viewports and Google's dummy US center.
+    public static func extractZoomedCoordinate(fromWebText text: String) -> Coordinate? {
+        let normalized = text
+            .replacingOccurrences(of: #"\/"#, with: "/")
+            .replacingOccurrences(of: #"\u0026"#, with: "&")
+            .replacingOccurrences(of: #"\u003d"#, with: "=")
+            .replacingOccurrences(of: "&amp;", with: "&")
+        let decoded = normalized.removingPercentEncoding ?? normalized
+        if let pin = lastMatchCoordinate(in: normalized, regex: bangPinRegex)
+            ?? lastMatchCoordinate(in: decoded, regex: bangPinRegex) {
+            return pin
+        }
+        let ns = decoded as NSString
+        for match in zoomedAtViewportRegex.matches(in: decoded, range: NSRange(location: 0, length: ns.length)) {
+            guard match.numberOfRanges >= 4,
+                  let lat = Double(ns.substring(with: match.range(at: 1))),
+                  let lon = Double(ns.substring(with: match.range(at: 2))),
+                  let zoom = Double(ns.substring(with: match.range(at: 3))),
+                  zoom >= 13,
+                  isValidCoordinate(lat: lat, lon: lon) else { continue }
+            if abs(lat - 37.0625) < 0.01 && abs(lon - -95.677068) < 0.01 { continue }
+            return Coordinate(lat: lat, lon: lon)
+        }
+        return staticMapCoordinate(in: normalized)
     }
 
     // MARK: - Helpers
@@ -1111,6 +1161,7 @@ public enum MapLinkParser {
         private let lock = NSLock()
         private var _hops = 0
         private var _bestURL: URL?
+        private var _bestRank = -1
         private static let maxHops = 6
 
         var bestURL: URL? {
@@ -1135,11 +1186,20 @@ public enum MapLinkParser {
                 lock.lock()
                 defer { lock.unlock() }
                 _hops += 1
-                _bestURL = targetURL
-                if let parsed = MapLinkParser.parseURL(targetURL, fallbackLabel: nil, depth: 0),
-                   parsed.shortURL == nil,
-                   parsed.coordinate != nil {
-                    // Stop before downloading a full Google Maps HTML document.
+                let parsed = MapLinkParser.parseURL(targetURL, fallbackLabel: nil, depth: 0)
+                let rank: Int
+                if let parsed, parsed.shortURL == nil {
+                    rank = parsed.coordinate != nil ? 2 : (parsed.label != nil ? 1 : 0)
+                } else {
+                    rank = 0
+                }
+                if rank >= _bestRank {
+                    _bestURL = targetURL
+                    _bestRank = rank
+                }
+                if rank >= 1 {
+                    // Stop as soon as we have a resolved map URL (coordinates or `?q=`/`/place/` label)
+                    // instead of following further redirects and downloading an 800 KB JS page.
                     return false
                 }
                 return _hops < Self.maxHops

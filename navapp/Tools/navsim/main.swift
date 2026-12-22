@@ -606,6 +606,39 @@ if alphaCheck {
     check(MapLinkParser.parse("Ngách 3, Ngõ 84 P. Ngọc Khánh, Hà Nội\nhttps://maps.app.goo.gl/z")?.businessName == nil,
           "Bare alley before comma is not mistaken for a business name")
 
+    let sorryWrapped = MapLinkParser.parse("https://www.google.com/sorry/index?continue=https%3A%2F%2Fmaps.google.com%3Fq%3DAn%2BKhang%2BBeef%2BRestaurant%2C%2B102%2BP.%2BV%25C5%25A9%2BPh%25E1%25BA%25A1m%2BH%25C3%25A0m%2C%2BY%25C3%25AAn%2BH%25C3%25B2a%2C%2BH%25C3%25A0%2BN%25E1%25BB%2599i%2B10000")
+    check(sorryWrapped?.businessName == "An Khang Beef Restaurant"
+          && sorryWrapped?.normalizedAddressStreet == "102 Vũ Phạm Hàm"
+          && sorryWrapped?.roadName == "Vũ Phạm Hàm"
+          && sorryWrapped?.addressWard == "Yên Hòa"
+          && sorryWrapped?.addressCity == "Hà Nội"
+          && sorryWrapped?.resolvedURL != nil,
+          "Google /sorry/index?continue= unwraps cleanly and preserves resolvedURL (got \(String(describing: sorryWrapped?.businessName)) / \(String(describing: sorryWrapped?.normalizedAddressStreet)))")
+
+    let himc = MapLinkParser.parse("https://maps.google.com?q=C%C6%A1m+S%C6%B0%E1%BB%9Dn+Cay+HiMC+-+%C4%90%C3%AA+La+Th%C3%A0nh,+23+Ng%C3%B5+371+%C4%90%C3%AA+La+Th%C3%A0nh,+%C3%94+Ch%E1%BB%A3+D%E1%BB%ABa,+H%C3%A0+N%E1%BB%99i")
+    check(himc?.businessName == "Cơm Sườn Cay HiMC - Đê La Thành"
+          && himc?.shortBusinessName == "Cơm Sườn Cay HiMC"
+          && himc?.normalizedAddressStreet == "23/371 Đê La Thành"
+          && himc?.roadName == "Đê La Thành"
+          && himc?.alleyQuery == "Ngõ 371 Đê La Thành",
+          "Cơm Sườn Cay HiMC parses cleanly")
+
+    let thirtyDays = MapLinkParser.parse("https://maps.google.com?q=30Days+Cafe+-+L%C3%A1ng+H%E1%BA%A1,+19+Ng.+10+P.+L%C3%A1ng+H%E1%BA%A1,+Ba+%C4%90%C3%ACnh,+H%C3%A0+N%E1%BB%99i")
+    check(thirtyDays?.businessName == "30Days Cafe - Láng Hạ"
+          && thirtyDays?.shortBusinessName == "30Days Cafe"
+          && thirtyDays?.normalizedAddressStreet == "19/10 Láng Hạ"
+          && thirtyDays?.roadName == "Láng Hạ",
+          "30Days Cafe parses cleanly")
+
+    check(near(MapLinkParser.extractZoomedCoordinate(fromWebText: "https://www.google.com/maps/place/Test/@21.0285,105.8542,17z"), 21.0285, 105.8542),
+          "extractZoomedCoordinate accepts zoomed-in @lat,lon,17z")
+    check(near(MapLinkParser.extractZoomedCoordinate(fromWebText: "https://www.google.com/maps/place/Test/data=!3d21.0285!4d105.8542"), 21.0285, 105.8542),
+          "extractZoomedCoordinate accepts exact !3d!4d pin")
+    check(MapLinkParser.extractZoomedCoordinate(fromWebText: "https://www.google.com/maps/@15.9,105.8,5z") == nil,
+          "extractZoomedCoordinate ignores low-zoom country viewport")
+    check(MapLinkParser.extractZoomedCoordinate(fromWebText: "https://www.google.com/maps/@37.0625,-95.677068,17z") == nil,
+          "extractZoomedCoordinate ignores dummy US-center coordinate")
+
     let gmQLabel = MapLinkParser.parse("https://maps.google.com/?q=21.0285,105.8542(Ho+Hoan+Kiem)")
     check(near(gmQLabel?.coordinate, 21.0285, 105.8542) && gmQLabel?.isExactPin == true && gmQLabel?.label == "Ho Hoan Kiem",
           "Google ?q=lat,lon(Label) extracts exact pin and label")
