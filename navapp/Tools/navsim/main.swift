@@ -562,6 +562,50 @@ if alphaCheck {
                           near: nil, houseNumber: "5/33/84", road: "Ngọc Khánh") != nil,
           "5/33/84 matches Apple Maps '5/33 84 Ngoc Khanh Lane, Giang Vo'")
 
+    let vuiLa = MapLinkParser.parse("https://maps.google.com?q=Vui+l%C3%A0+c%C3%A0+ph%C3%AA,+P.+Kim+M%C3%A3/4+Ng%C3%B5+371+-+Kim+M%C3%A3,+Gi%E1%BA%A3ng+V%C3%B5,+H%C3%A0+N%E1%BB%99i+000084&ftid=0x3135ab73015301f3:0xf1e85ae73f7dfa6b&entry=gps")
+    check(vuiLa?.businessName == "Vui là cà phê"
+          && vuiLa?.normalizedAddressStreet == "4/371 Kim Mã"
+          && vuiLa?.roadName == "Kim Mã"
+          && vuiLa?.alleyQuery == "Ngõ 371 Kim Mã"
+          && vuiLa?.addressWard == "Giảng Võ"
+          && vuiLa?.addressCity == "Hà Nội",
+          "Vui là cà phê road-slash alley parses cleanly (got \(String(describing: vuiLa?.businessName)) / \(String(describing: vuiLa?.normalizedAddressStreet)) / \(String(describing: vuiLa?.roadName)) / \(String(describing: vuiLa?.alleyQuery)) / \(String(describing: vuiLa?.addressCity)))")
+    check(ParsedMapLink.normalizedStreet("P. Kim Mã/4 Ngõ 371") == "4/371 Kim Mã",
+          "Road-prefixed slash without trailing road appends prefix road")
+
+    let kiot5 = MapLinkParser.parse("https://maps.google.com?q=Kiot+5+Ng.+409+P.+Kim+M%C3%A3,+Gi%E1%BA%A3ng+V%C3%B5,+H%C3%A0+N%E1%BB%99i&ftid=0x3135ab005e748587:0xb811b5931384b560&entry=gps")
+    check(kiot5?.businessName == nil
+          && kiot5?.normalizedAddressStreet == "5/409 Kim Mã"
+          && kiot5?.roadName == "Kim Mã"
+          && kiot5?.alleyQuery == "Ngõ 409 Kim Mã"
+          && kiot5?.addressWard == "Giảng Võ"
+          && kiot5?.addressCity == "Hà Nội",
+          "Kiot 5 alley address parses cleanly (got \(String(describing: kiot5?.businessName)) / \(String(describing: kiot5?.normalizedAddressStreet)) / \(String(describing: kiot5?.roadName)) / \(String(describing: kiot5?.alleyQuery)))")
+
+    let banhCuon = MapLinkParser.parse("https://maps.google.com?q=B%C3%A1nh+cu%E1%BB%91n+gia+truy%E1%BB%81n,+120-A6+P.+Tr%E1%BA%A7n+Huy+Li%E1%BB%87u,+Khu+t%E1%BA%ADp+th%E1%BB%83+Gi%E1%BA%A3ng+V%C3%B5,+Gi%E1%BA%A3ng+V%C3%B5,+H%C3%A0+N%E1%BB%99i&ftid=0x3135abb57726bdb9:0xc3a76ac855f1823b&entry=gps")
+    check(banhCuon?.businessName == "Bánh cuốn gia truyền"
+          && banhCuon?.displayAddress == "120-A6 P. Trần Huy Liệu, Khu tập thể Giảng Võ, Giảng Võ, Hà Nội"
+          && banhCuon?.normalizedAddressStreet == "120-A6 Trần Huy Liệu"
+          && banhCuon?.roadName == "Trần Huy Liệu"
+          && banhCuon?.addressWard == "Giảng Võ"
+          && banhCuon?.addressCity == "Hà Nội",
+          "Bánh cuốn gia truyền hyphenated block house number splits cleanly (got \(String(describing: banhCuon?.businessName)) / \(String(describing: banhCuon?.normalizedAddressStreet)) / \(String(describing: banhCuon?.roadName)))")
+    check(LinkLookup.houseNumber(in: "7-Eleven Coffee") == nil,
+          "7-Eleven is not treated as a hyphenated house number")
+    check(LinkLookup.pick(from: [OpenMapServices.Place(name: "Bánh cuốn", detail: "120 A6 Tran Huy Lieu, Giang Vo", coordinate: pin)],
+                          near: nil, houseNumber: "120-A6", road: "Trần Huy Liệu") != nil,
+          "120-A6 matches space-separated '120 A6 Tran Huy Lieu'")
+
+    let theBistro = MapLinkParser.parse("https://maps.google.com?q=2+The+Bistro,+2C+P.+Kim+M%C3%A3,+Khu+Ngo%E1%BA%A1i+Giao+%C4%90o%C3%A0n+V%E1%BA%A1n+Ph%C3%BAc,+Ng%E1%BB%8Dc+H%C3%A0,+H%C3%A0+N%E1%BB%99i&ftid=0x3135ab6d7f522195:0x1c56375df7ed0f8b&entry=gps")
+    check(theBistro?.businessName == "2 The Bistro"
+          && theBistro?.normalizedAddressStreet == "2C Kim Mã"
+          && theBistro?.roadName == "Kim Mã"
+          && theBistro?.addressWard == "Ngọc Hà"
+          && theBistro?.addressCity == "Hà Nội",
+          "Numbered business name '2 The Bistro' splits from '2C P. Kim Mã' (got \(String(describing: theBistro?.businessName)) / \(String(describing: theBistro?.normalizedAddressStreet)) / \(String(describing: theBistro?.roadName)))")
+    check(MapLinkParser.parse("Ngách 3, Ngõ 84 P. Ngọc Khánh, Hà Nội\nhttps://maps.app.goo.gl/z")?.businessName == nil,
+          "Bare alley before comma is not mistaken for a business name")
+
     let gmQLabel = MapLinkParser.parse("https://maps.google.com/?q=21.0285,105.8542(Ho+Hoan+Kiem)")
     check(near(gmQLabel?.coordinate, 21.0285, 105.8542) && gmQLabel?.isExactPin == true && gmQLabel?.label == "Ho Hoan Kiem",
           "Google ?q=lat,lon(Label) extracts exact pin and label")

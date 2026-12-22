@@ -226,9 +226,7 @@ public struct ParsedMapLink: Equatable, Sendable {
     /// like "Phường 7, Quận 3", while still splitting `"số nhà 101 Coffe Lá, ngách 3 Ng. 84..."`.
     static func splitCombined(_ text: String) -> (name: String?, address: String?) {
         let parts = text.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
-        if parts.count >= 2, startsWithAddress(parts[1]),
-           !isBareHouseNumber(parts[0]),
-           (!startsWithAddress(parts[0]) || startsWithAlley(parts[1])) {
+        if parts.count >= 2, startsWithAddress(parts[1]), !isBareHouseOrAlley(parts[0]) {
             return (parts[0], parts.dropFirst().joined(separator: ", "))
         }
         return looksLikeAddress(text) ? (nil, text) : (text, nil)
@@ -244,15 +242,15 @@ public struct ParsedMapLink: Equatable, Sendable {
             || alleyOnlyRegex.firstMatch(in: trimmed, range: range) != nil
     }
 
-    /// True when `part` is only a house number like `"22"` or `"Số 22"`.
-    private static func isBareHouseNumber(_ part: String) -> Bool {
+    /// True when `part` is only a house number or bare alley (`"22"`, `"Số 22"`, `"Kiot 5"`, `"120-A6"`, `"Ngách 3"`).
+    private static func isBareHouseOrAlley(_ part: String) -> Bool {
         let trimmed = part.trimmingCharacters(in: .whitespaces)
-        return trimmed.range(of: #"^(?:(?:số\s+nhà|so\s+nha|số|so)\s+)?\d+[\p{L}]?(?:/\d+[\p{L}]?)*$"#,
+        return trimmed.range(of: #"^(?:(?:số\s+nhà|so\s+nha|số|so|kiot|ki-ốt|ki\s+ốt|ki-ot|ki\s+ot|quầy|quay|lô|lo|ngách|ngach|ngh\.?|ngõ|ngo|ng\.?|hẻm|hem)\s+)?\d+[\p{L}]?(?:[-/][\p{L}]?\d+[\p{L}]?)*$"#,
                              options: [.regularExpression, .caseInsensitive]) != nil
     }
 
-    /// True when `part` begins with a house number ("13 P. Lò Đúc", "Số 22 ngõ 279...") or
-    /// alley ("Ngõ 279 Giảng Võ", "Ngách 3 Ng. 84..."), as opposed to a business name or ward/district ("Phường 7").
+    /// True when `part` begins with a house number ("13 P. Lò Đúc", "120-A6 P. Trần Huy Liệu",
+    /// "Kiot 5 Ng. 409 P. Kim Mã", "P. Kim Mã/4 Ngõ 371 - Kim Mã") or alley ("Ngõ 279 Giảng Võ").
     private static func startsWithAddress(_ part: String) -> Bool {
         if LinkLookup.houseNumber(in: normalizedStreet(part)) != nil { return true }
         return startsWithAlley(part)
@@ -291,19 +289,45 @@ public struct ParsedMapLink: Equatable, Sendable {
         pattern: #"^(ngách|ngach|ngh\.?|ngõ|ngo|ng\.?|hẻm|hem)\s+(\d+[\p{L}]?(?:/\d+[\p{L}]?)*)\s*(.*)$"#,
         options: [.caseInsensitive]
     )
+    /// Road-prefixed slash form Google sometimes outputs: `"P. Kim Mã/4 Ngõ 371 - Kim Mã"` or `"P. Kim Mã/4 Ngõ 371"`.
+    private static let leadingPrefixedRoadSlashRegex = try! NSRegularExpression(
+        pattern: #"^(?:P\.|Đ\.|Phố|Đường|Pho|Duong)\s+([^/\d,]+?)\s*/\s*(\d+.*)$"#,
+        options: [.caseInsensitive]
+    )
+    /// Bare road before slash + alley: `"Kim Mã/4 Ngõ 371 - Kim Mã"`.
+    private static let leadingRoadAlleySlashRegex = try! NSRegularExpression(
+        pattern: #"^([^/\d,]+?)\s*/\s*(\d+[\p{L}]?(?:[-/][\p{L}]?\d+[\p{L}]?)*\s+(?:ngách|ngach|ngh\.?|ngõ|ngo|ng\.?|hẻm|hem)\b.*)$"#,
+        options: [.caseInsensitive]
+    )
 
     /// Street text as Apple Maps and Photon expect it. Alleys are written "22/279" (house 22 in
     /// ngõ 279), not Google's "22 Ng. 279 P. Giảng Võ" → "22/279 Giảng Võ"; house 22, ngách 5,
-    /// ngõ 279 → "22/5/279". Optional leading "Số " and Google's "P." / "Đ." road abbreviation
+    /// ngõ 279 → "22/5/279". Optional leading "Số "/"Kiot " and Google's "P." / "Đ." road abbreviation
     /// go too: "13 P. Lò Đúc" → "13 Lò Đúc". Full words (Phố, Đường) stay: "Phố Huế" is the street's name.
     public static func normalizedStreet(_ street: String) -> String {
         func withoutPrefix(_ road: String) -> String {
-            road.replacingOccurrences(of: #"^(?:P\.|Đ\.)\s*"#, with: "",
+            road.trimmingCharacters(in: .whitespaces)
+                .replacingOccurrences(of: #"^[-–—]\s*"#, with: "", options: .regularExpression)
+                .replacingOccurrences(of: #"^(?:P\.|Đ\.)\s*"#, with: "",
                                       options: [.regularExpression, .caseInsensitive])
                 .trimmingCharacters(in: .whitespaces)
         }
-        let cleaned = street
-            .replacingOccurrences(of: #"^(?:số\s+nhà|so\s+nha|số|so)\s+(?=\d)"#, with: "",
+        let trimmedStreet = street.trimmingCharacters(in: .whitespaces)
+        let trimmedNS = trimmedStreet as NSString
+        let trimmedRange = NSRange(location: 0, length: trimmedNS.length)
+        if let m = leadingPrefixedRoadSlashRegex.firstMatch(in: trimmedStreet, range: trimmedRange)
+            ?? leadingRoadAlleySlashRegex.firstMatch(in: trimmedStreet, range: trimmedRange) {
+            let prefixRoad = withoutPrefix(trimmedNS.substring(with: m.range(at: 1)))
+            let rest = trimmedNS.substring(with: m.range(at: 2)).trimmingCharacters(in: .whitespaces)
+            let normalizedRest = normalizedStreet(rest)
+            if !prefixRoad.isEmpty, LinkLookup.houseNumber(in: normalizedRest) == nil {
+                return "\(normalizedRest) \(prefixRoad)"
+            }
+            return normalizedRest
+        }
+        let cleaned = trimmedStreet
+            .replacingOccurrences(of: #"^(?:số\s+nhà|so\s+nha|số|so|kiot|ki-ốt|ki\s+ốt|ki-ot|ki\s+ot|quầy|quay|lô|lo)\s+(?=\d)"#,
+                                  with: "",
                                   options: [.regularExpression, .caseInsensitive])
             .trimmingCharacters(in: .whitespaces)
         let ns = cleaned as NSString
@@ -350,7 +374,7 @@ public struct ParsedMapLink: Equatable, Sendable {
             let road = withoutPrefix(ns.substring(with: m.range(at: 3)))
             return road.isEmpty ? "\(kind) \(alley)" : "\(kind) \(alley) \(road)"
         }
-        // "13 P. Lò Đúc": the number, then the road without its prefix.
+        // "13 P. Lò Đúc" / "120-A6 P. Trần Huy Liệu": the number, then the road without its prefix.
         let parts = cleaned.split(separator: " ", maxSplits: 1).map(String.init)
         if parts.count == 2, parts[0].first?.isNumber == true {
             let road = withoutPrefix(parts[1])
@@ -400,7 +424,7 @@ public enum LinkLookup {
     }
 
     private static let numberRegex = try! NSRegularExpression(
-        pattern: #"^(\d+[\p{L}]?(?:/\d+[\p{L}]?)*)\s+\S"#
+        pattern: #"^(\d+[\p{L}]?(?:[-/][\p{L}]?\d+[\p{L}]?)*)\s+\S"#
     )
 
     /// Lowercase, fold Vietnamese `đ` → `d` (which `.diacriticInsensitive` does not), and strip diacritics.
@@ -470,10 +494,15 @@ public enum LinkLookup {
 
     /// Whether the hit's name or address contains `number` as a whole, not inside a longer number.
     /// Slash numbers ("27/289") also match alley phrasing ("27 Ngõ 289", "27 Ng. 289", "27 Hẻm 289")
-    /// and space-separated Apple Maps phrasing ("47 84 Ngoc Khanh Lane", "5/33 84 Ngoc Khanh Lane").
+    /// and space-separated Apple Maps phrasing ("47 84 Ngoc Khanh Lane", "5/33 84 Ngoc Khanh Lane"),
+    /// and hyphenated block numbers ("120-A6") match both "120-A6" and "120 A6".
     static func carries(_ number: String, in place: OpenMapServices.Place) -> Bool {
         let text = place.name + " " + place.detail
-        let parts = number.split(separator: "/").map { NSRegularExpression.escapedPattern(for: String($0)) }
+        let parts = number.split(separator: "/").map { segment in
+            segment.split(separator: "-")
+                .map { NSRegularExpression.escapedPattern(for: String($0)) }
+                .joined(separator: #"(?:-|\s+)"#)
+        }
         let sep = #"(?:/|\s*,?\s*(?:ngách|ngach|ngh\.?|ngõ|ngo|ng\.?|hẻm|hem)\s+|\s+)"#
         let core = parts.joined(separator: sep)
         let pattern = #"(?<![\d/])"# + core + #"(?![\d/])"#
