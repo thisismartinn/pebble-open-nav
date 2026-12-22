@@ -7,18 +7,20 @@ import WebKit
 ///
 /// Optimized for minimal mobile data, battery, and GPU load:
 /// - Skips automatically in Low Power Mode and blocks Low Data Mode (`allowsConstrainedNetworkAccess = false`).
-/// - Uses a native `WKContentRuleList` to block all images, stylesheets, fonts, media, map tiles, and telemetry.
+/// - Uses a pre-compiled native `WKContentRuleList` to block images, stylesheets, fonts, media, map tiles,
+///   telemetry, and non-essential Google UI/account chrome scripts.
 /// - Uses a tiny `64×64` non-persistent off-screen webview that tears down the millisecond a coordinate appears.
-/// - Hooks `history.replaceState` / `pushState` / `hashchange` via `WKUserScript` instead of tight JS polling.
+/// - Hooks `history.replaceState` / `pushState` / `hashchange` AND `/maps/` XHR/`fetch` responses via
+///   `WKUserScript` so exact `!3d!4d` pins report back before Google finishes rendering the page.
 @MainActor
 final class WebMapResolver: NSObject, WKNavigationDelegate {
     private static let mobileUserAgent =
         "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"
 
     private static let messageName = "pebbleCoord"
-    private static let ruleListIdentifier = "pebbleopennav-map-resolver-rules-v1"
+    private static let ruleListIdentifier = "pebbleopennav-map-resolver-rules-v2"
 
-    /// Native WebKit content-blocker rules: drop all visual assets, tiles, photos, and telemetry.
+    /// Native WebKit content-blocker rules: drop visual assets, tiles, photos, telemetry, and Google chrome scripts.
     private static let contentRulesJSON = """
     [
       {
@@ -33,11 +35,18 @@ final class WebMapResolver: NSObject, WKNavigationDelegate {
           "url-filter": ".*(/maps/vt|streetviewpixels|googleusercontent\\\\.com|khms[0-9]*\\\\.googleapis\\\\.com|mts[0-9]*\\\\.googleapis\\\\.com|log204|gen_204|play\\\\.google\\\\.com/log).*"
         },
         "action": { "type": "block" }
+      },
+      {
+        "trigger": {
+          "url-filter": "^https?://(ogs|apis|accounts|myaccount|play)\\\\.google\\\\.com/|^https?://www\\\\.gstatic\\\\.com/og/"
+        },
+        "action": { "type": "block" }
       }
     ]
     """
 
-    /// Push-based hook injected at document start so SPA URL updates report back immediately.
+    /// Push-based hook injected at document start: reports SPA URL updates and exact `!3d!4d` pins
+    /// seen inside Google Maps XHR/`fetch` responses immediately.
     private static let urlHookScript = """
     (function() {
       function send(u) {
@@ -45,6 +54,14 @@ final class WebMapResolver: NSObject, WKNavigationDelegate {
           if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.pebbleCoord) {
             window.webkit.messageHandlers.pebbleCoord.postMessage(String(u || location.href || ""));
           }
+        } catch (e) {}
+      }
+      var pinRe = /!3d(-?\\d+\\.\\d+)!4d(-?\\d+\\.\\d+)/;
+      function scanBody(text) {
+        try {
+          if (!text || text.length > 524288) return;
+          var m = pinRe.exec(text);
+          if (m) send("!3d" + m[1] + "!4d" + m[2]);
         } catch (e) {}
       }
       var origReplace = history.replaceState;
@@ -61,6 +78,39 @@ final class WebMapResolver: NSObject, WKNavigationDelegate {
       };
       window.addEventListener("hashchange", function() { send(location.href); });
       window.addEventListener("popstate", function() { send(location.href); });
+      try {
+        var origOpen = XMLHttpRequest.prototype.open;
+        var origSend = XMLHttpRequest.prototype.send;
+        XMLHttpRequest.prototype.open = function(method, url) {
+          this._pebbleUrl = typeof url === "string" ? url : "";
+          return origOpen.apply(this, arguments);
+        };
+        XMLHttpRequest.prototype.send = function() {
+          if (this._pebbleUrl && (this._pebbleUrl.indexOf("/maps/") !== -1 || this._pebbleUrl.indexOf("/search") !== -1)) {
+            this.addEventListener("load", function() {
+              try {
+                if (typeof this.responseText === "string") scanBody(this.responseText);
+              } catch (e) {}
+            });
+          }
+          return origSend.apply(this, arguments);
+        };
+      } catch (e) {}
+      try {
+        if (window.fetch) {
+          var origFetch = window.fetch;
+          window.fetch = function(input) {
+            var url = typeof input === "string" ? input : (input && input.url ? input.url : "");
+            var p = origFetch.apply(this, arguments);
+            if (url && (url.indexOf("/maps/") !== -1 || url.indexOf("/search") !== -1)) {
+              p.then(function(res) {
+                try { res.clone().text().then(scanBody).catch(function(){}); } catch (e) {}
+              }).catch(function(){});
+            }
+            return p;
+          };
+        }
+      } catch (e) {}
     })();
     """
 
@@ -76,12 +126,23 @@ final class WebMapResolver: NSObject, WKNavigationDelegate {
     """
 
     private static var cachedRuleList: WKContentRuleList?
+    private static var prewarmed = false
 
     private var webView: WKWebView?
     private var urlObservation: NSKeyValueObservation?
     private var pollTask: Task<Void, Never>?
     private var continuation: CheckedContinuation<Coordinate?, Never>?
     private var finished = false
+
+    /// Pre-compiles the WebKit content-blocker rule list in the background at app launch so
+    /// the first fallback link does not pay rule compilation latency.
+    static func prewarm() {
+        guard !prewarmed else { return }
+        prewarmed = true
+        Task { @MainActor in
+            _ = await loadRuleList()
+        }
+    }
 
     static func resolveCoordinate(for url: URL, timeoutSeconds: Double = 5.0) async -> Coordinate? {
         guard !ProcessInfo.processInfo.isLowPowerModeEnabled else { return nil }
@@ -150,7 +211,7 @@ final class WebMapResolver: NSObject, WKNavigationDelegate {
             request.allowsConstrainedNetworkAccess = false
             view.load(request)
 
-            // Infrequent fallback probe for DOM-only meta/canonical tags if history hooks don't fire.
+            // Infrequent fallback probe for DOM-only meta/canonical tags if history/XHR hooks don't fire.
             let deadline = Date().addingTimeInterval(timeoutSeconds)
             self.pollTask = Task { @MainActor [weak self] in
                 while let self, !self.finished, Date() < deadline {
@@ -256,6 +317,7 @@ private final class WeakScriptMessageHandler: NSObject, WKScriptMessageHandler {
 #else
 @MainActor
 enum WebMapResolver {
+    static func prewarm() {}
     static func resolveCoordinate(for url: URL, timeoutSeconds: Double = 5.0) async -> Coordinate? {
         nil
     }
