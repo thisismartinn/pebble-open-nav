@@ -223,6 +223,7 @@ final class SearchModel: NSObject, ObservableObject {
         let street = parsed.normalizedAddressStreet
         let houseNumber = street.flatMap(LinkLookup.houseNumber(in:))
         let road = parsed.roadName
+        let ward = parsed.addressWard
         let city = parsed.addressCity
 
         func result(_ hit: OpenMapServices.Place, approximate: Bool? = nil) -> (place: OpenMapServices.Place, approximate: Bool) {
@@ -299,9 +300,22 @@ final class SearchModel: NSObject, ObservableObject {
         if let hit = validatedAnchor { return result(hit, approximate: !parsed.isExactPin) }
         if target == nil, businessName != nil {
             let named = businessHits.filter(matchesAnyName)
-            if let candidate = named.first,
-               road == nil || city.map({ LinkLookup.matchesRoad($0, in: candidate) }) == true {
-                return result(candidate, approximate: road != nil)
+            if let local = named.first(where: { place in
+                (ward.map { LinkLookup.matchesRoad($0, in: place) } ?? false)
+                    || (city.map { LinkLookup.matchesCity($0, in: place) } ?? false)
+            }) {
+                return result(local, approximate: road != nil)
+            }
+            if road == nil, let first = named.first {
+                return result(first, approximate: false)
+            }
+            if !named.isEmpty {
+                let fallback = near.flatMap {
+                    LinkLookup.pick(from: named, near: Coordinate($0.coordinate), tolerance: 50_000)
+                } ?? (near == nil ? named.first : nil)
+                if let fallback {
+                    return result(fallback, approximate: true)
+                }
             }
         }
         guard let coord = target else { return nil }

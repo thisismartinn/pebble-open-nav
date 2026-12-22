@@ -116,6 +116,11 @@ public struct ParsedMapLink: Equatable, Sendable {
         guard var road = remainder?.trimmingCharacters(in: .whitespacesAndNewlines), !road.isEmpty else {
             return nil
         }
+        // Defensively strip any leading alley tokens left over (e.g. if an upstream regex didn't match).
+        let leadingAlley = #"^(?:ngách|ngach|ngh\.?|ngõ|ngo|ng\.?|hẻm|hem)\s+\d+[\p{L}]?(?:/\d+[\p{L}]?)*\s*"#
+        while let r = road.range(of: leadingAlley, options: [.regularExpression, .caseInsensitive]) {
+            road = String(road[r.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
         road = road.replacingOccurrences(of: #"^(?:P\.|Đ\.)\s*"#, with: "",
                                          options: [.regularExpression, .caseInsensitive])
             .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -158,18 +163,40 @@ public struct ParsedMapLink: Equatable, Sendable {
         return nil
     }
 
-    /// The city/province from the full address (e.g. "Hà Nội"), dropping trailing country names
-    /// and postal codes, to help Apple's geocoder disambiguate a bare street query.
-    public var addressCity: String? {
-        guard let address = nameAndAddress.address else { return nil }
+    /// Cleaned comma-separated address parts after removing trailing country names and numeric postal codes.
+    private var trimmedAddressParts: [String] {
+        guard let address = nameAndAddress.address else { return [] }
         var parts = address.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
             .filter { !$0.isEmpty }
-        guard parts.count >= 2 else { return nil }
         let trailingCountries: Set<String> = ["vietnam", "việt nam", "viet nam"]
         while let last = parts.last,
               trailingCountries.contains(last.lowercased()) || last.allSatisfy(\.isNumber) {
             parts.removeLast()
         }
+        return parts
+    }
+
+    /// The ward/district just before the city (e.g. `"Giảng Võ"` from `"..., Giảng Võ, Hà Nội"`),
+    /// matching English-locale Apple Maps `shortAddress` values that omit the city name.
+    public var addressWard: String? {
+        let parts = trimmedAddressParts
+        guard parts.count >= 3 else { return nil }
+        var ward = parts[parts.count - 2]
+            .replacingOccurrences(of: #"\s+\d{4,6}$"#, with: "", options: .regularExpression)
+            .trimmingCharacters(in: .whitespaces)
+        if let range = ward.range(of: #"^(?:phường|quận|phuong|quan)\s+"#, options: [.regularExpression, .caseInsensitive]) {
+            let stripped = ward[range.upperBound...].trimmingCharacters(in: .whitespaces)
+            if stripped.split(whereSeparator: \.isWhitespace).count >= 2 {
+                ward = stripped
+            }
+        }
+        return ward.nonEmpty
+    }
+
+    /// The city/province from the full address (e.g. "Hà Nội"), dropping trailing country names
+    /// and postal codes, to help Apple's geocoder disambiguate a bare street query.
+    public var addressCity: String? {
+        let parts = trimmedAddressParts
         guard parts.count >= 2, let rawCity = parts.last else { return nil }
         let city = rawCity
             .replacingOccurrences(of: #"\s+\d{4,6}$"#, with: "", options: .regularExpression)
@@ -241,12 +268,12 @@ public struct ParsedMapLink: Equatable, Sendable {
     }
 
     private static let alleyRegex = try! NSRegularExpression(
-        pattern: #"^(\d+[\p{L}]?)\s+(?:(?:ngách|ngach|ngh\.?)\s+(\d+[\p{L}]?)\s+)?(?:ngõ|ngo|ng\.?|hẻm|hem)\s+(\d+[\p{L}]?)\s*(.*)$"#,
+        pattern: #"^(\d+[\p{L}]?(?:/\d+[\p{L}]?)*)\s+(?:(?:ngách|ngach|ngh\.?)\s+(\d+[\p{L}]?(?:/\d+[\p{L}]?)*)\s+)?(?:ngõ|ngo|ng\.?|hẻm|hem)\s+(\d+[\p{L}]?(?:/\d+[\p{L}]?)*)\s*(.*)$"#,
         options: [.caseInsensitive]
     )
     /// Reversed alley order written in casual messages: "22 ngõ 279 ngách 5 Giảng Võ".
     private static let reversedAlleyRegex = try! NSRegularExpression(
-        pattern: #"^(\d+[\p{L}]?)\s+(?:ngõ|ngo|ng\.?|hẻm|hem)\s+(\d+[\p{L}]?)\s+(?:ngách|ngach|ngh\.?)\s+(\d+[\p{L}]?)\s*(.*)$"#,
+        pattern: #"^(\d+[\p{L}]?(?:/\d+[\p{L}]?)*)\s+(?:ngõ|ngo|ng\.?|hẻm|hem)\s+(\d+[\p{L}]?(?:/\d+[\p{L}]?)*)\s+(?:ngách|ngach|ngh\.?)\s+(\d+[\p{L}]?(?:/\d+[\p{L}]?)*)\s*(.*)$"#,
         options: [.caseInsensitive]
     )
     /// Alley-only nested form: "ngách 3 Ng. 84 P. Ngọc Khánh".
@@ -412,6 +439,16 @@ public enum LinkLookup {
         return haystack.range(of: pattern, options: .regularExpression) != nil
     }
 
+    /// Whether `place` matches `city`, allowing collapsed spellings like `"Hà Nội"` ↔ `"Hanoi"`.
+    public static func matchesCity(_ city: String, in place: OpenMapServices.Place) -> Bool {
+        if matchesRoad(city, in: place) { return true }
+        let compactNeedle = folded(city).replacingOccurrences(of: #"\s+"#, with: "", options: .regularExpression)
+        guard compactNeedle.count >= 4 else { return false }
+        let compactHaystack = folded(place.name + " " + place.detail)
+            .replacingOccurrences(of: #"\s+"#, with: "", options: .regularExpression)
+        return compactHaystack.contains(compactNeedle)
+    }
+
     private static let genericBusinessWords: Set<String> = [
         "cafe", "caffe", "coffe", "coffee", "tea", "bistro", "bar", "pub", "shop", "store",
         "restaurant", "kitchen", "bakery", "hotel", "spa", "salon", "clinic", "studio",
@@ -432,11 +469,12 @@ public enum LinkLookup {
     }
 
     /// Whether the hit's name or address contains `number` as a whole, not inside a longer number.
-    /// Slash numbers ("27/289") also match alley phrasing ("27 Ngõ 289", "27 Ng. 289", "27 Hẻm 289").
+    /// Slash numbers ("27/289") also match alley phrasing ("27 Ngõ 289", "27 Ng. 289", "27 Hẻm 289")
+    /// and space-separated Apple Maps phrasing ("47 84 Ngoc Khanh Lane", "5/33 84 Ngoc Khanh Lane").
     static func carries(_ number: String, in place: OpenMapServices.Place) -> Bool {
         let text = place.name + " " + place.detail
         let parts = number.split(separator: "/").map { NSRegularExpression.escapedPattern(for: String($0)) }
-        let sep = #"(?:/|\s*,?\s*(?:ngách|ngach|ngh\.?|ngõ|ngo|ng\.?|hẻm|hem)\s+)"#
+        let sep = #"(?:/|\s*,?\s*(?:ngách|ngach|ngh\.?|ngõ|ngo|ng\.?|hẻm|hem)\s+|\s+)"#
         let core = parts.joined(separator: sep)
         let pattern = #"(?<![\d/])"# + core + #"(?![\d/])"#
         return text.range(of: pattern, options: [.regularExpression, .caseInsensitive]) != nil

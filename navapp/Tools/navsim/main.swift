@@ -544,6 +544,24 @@ if alphaCheck {
     check(MapLinkParser.parse("22, Ngõ 279 P. Giảng Võ, Hà Nội\nhttps://maps.app.goo.gl/z")?.businessName == nil,
           "Bare house number before comma is not mistaken for a business name")
 
+    let motChut = MapLinkParser.parse("https://maps.google.com?q=M%E1%BB%99t+Ch%C3%BAt+cafe+%26+work,+5/33+Ng.+84+P.+Ng%E1%BB%8Dc+Kh%C3%A1nh,+Gi%E1%BA%A3ng+V%C3%B5,+H%C3%A0+N%E1%BB%99i&ftid=0x3135ab00699a0a2b:0xa4a46bb6c66d7a8e&entry=gps")
+    check(motChut?.businessName == "Một Chút cafe & work"
+          && motChut?.shortBusinessName == "Một Chút cafe"
+          && motChut?.normalizedAddressStreet == "5/33/84 Ngọc Khánh"
+          && motChut?.roadName == "Ngọc Khánh"
+          && motChut?.alleyQuery == "Ngõ 84 Ngọc Khánh"
+          && motChut?.addressWard == "Giảng Võ"
+          && motChut?.addressCity == "Hà Nội",
+          "Một Chút slash house number parses cleanly (got \(String(describing: motChut?.businessName)) / \(String(describing: motChut?.shortBusinessName)) / \(String(describing: motChut?.normalizedAddressStreet)) / \(String(describing: motChut?.roadName)) / \(String(describing: motChut?.alleyQuery)) / \(String(describing: motChut?.addressWard)) / \(String(describing: motChut?.addressCity)))")
+    check(LinkLookup.matchesCity("Hà Nội", in: OpenMapServices.Place(name: "Memoria Caffe", detail: "47 84 Ngoc Khanh Lane, Giang Vo, Hanoi", coordinate: pin)),
+          "matchesCity matches Hà Nội against Hanoi")
+    check(LinkLookup.pick(from: [OpenMapServices.Place(name: "Memoria Caffe", detail: "47 84 Ngoc Khanh Lane, Giang Vo", coordinate: pin)],
+                          near: nil, houseNumber: "47/84", road: "Ngọc Khánh") != nil,
+          "47/84 matches Apple Maps '47 84 Ngoc Khanh Lane, Giang Vo'")
+    check(LinkLookup.pick(from: [OpenMapServices.Place(name: "Một Chút cafe & work", detail: "5/33 84 Ngoc Khanh Lane, Giang Vo", coordinate: pin)],
+                          near: nil, houseNumber: "5/33/84", road: "Ngọc Khánh") != nil,
+          "5/33/84 matches Apple Maps '5/33 84 Ngoc Khanh Lane, Giang Vo'")
+
     let gmQLabel = MapLinkParser.parse("https://maps.google.com/?q=21.0285,105.8542(Ho+Hoan+Kiem)")
     check(near(gmQLabel?.coordinate, 21.0285, 105.8542) && gmQLabel?.isExactPin == true && gmQLabel?.label == "Ho Hoan Kiem",
           "Google ?q=lat,lon(Label) extracts exact pin and label")
