@@ -258,8 +258,9 @@ final class SearchModel: NSObject, ObservableObject {
         // 2. Address lookup with road verification.
         var validatedAnchor: OpenMapServices.Place?
         if let street {
-            let hits = await lookupPlaces(street, city: city, biasCenter: target)
-            if let hit = LinkLookup.pick(from: hits, near: target, houseNumber: houseNumber, road: road) {
+            let hits = await lookupPlaces(street, city: city, biasCenter: target, includeAddressServices: true)
+            if let houseNumber,
+               let hit = LinkLookup.pick(from: hits, near: target, houseNumber: houseNumber, road: road) {
                 return result(hit)
             }
             validatedAnchor = LinkLookup.pick(from: hits, near: target, road: road)
@@ -269,7 +270,7 @@ final class SearchModel: NSObject, ObservableObject {
             }
             if validatedAnchor == nil, let road {
                 let roadQuery = city.map { "\(road), \($0)" } ?? road
-                let roadHits = await lookupPlaces(roadQuery, city: city, biasCenter: target, includeAddressServices: true)
+                let roadHits = await lookupPlaces(roadQuery, city: nil, biasCenter: target, includeAddressServices: true)
                 validatedAnchor = LinkLookup.pick(from: roadHits, near: target, road: road)
             }
         }

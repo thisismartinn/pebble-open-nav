@@ -67,15 +67,22 @@ public struct ParsedMapLink: Equatable, Sendable {
     }
 
     /// Shortened business name before subtitles/branch tags Google adds (e.g.
-    /// `"Memoria Caffè & Bistro"` → `"Memoria Caffè"`, `"Veggie Castle - Buffet Chay"` → `"Veggie Castle"`).
+    /// `"Memoria Caffè & Bistro"` → `"Memoria Caffè"`, `"Veggie Castle - Buffet Chay"` → `"Veggie Castle"`),
+    /// or with a leading Vietnamese house-number prefix removed (`"số nhà 101 Coffe Lá"` → `"Coffe Lá"`).
     public var shortBusinessName: String? {
         guard let name = businessName else { return nil }
         let separators = [" - ", " – ", " — ", " | ", " & ", " ("]
-        let earliest = separators.compactMap { name.range(of: $0)?.lowerBound }.min()
-        guard let earliest else { return nil }
-        let prefix = name[..<earliest].trimmingCharacters(in: .whitespacesAndNewlines)
-        guard prefix.count >= 4, prefix != name else { return nil }
-        return prefix
+        if let earliest = separators.compactMap({ name.range(of: $0)?.lowerBound }).min() {
+            let prefix = name[..<earliest].trimmingCharacters(in: .whitespacesAndNewlines)
+            if prefix.count >= 4, prefix != name { return prefix }
+        }
+        let stripped = name
+            .replacingOccurrences(of: #"^(?:số\s+nhà|so\s+nha|số|so)\s+\d+[\p{L}]?(?:/\d+[\p{L}]?)*\s+"#,
+                                  with: "",
+                                  options: [.regularExpression, .caseInsensitive])
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard stripped.count >= 4, stripped != name else { return nil }
+        return stripped
     }
 
     /// The normalized street part of the address (e.g. `"47/84 Ngọc Khánh"`).
@@ -94,8 +101,15 @@ public struct ParsedMapLink: Equatable, Sendable {
             if parts.count == 2 { remainder = parts[1] }
         } else {
             let ns = street as NSString
-            if let m = Self.alleyOnlyRegex.firstMatch(in: street, range: NSRange(location: 0, length: ns.length)),
+            let range = NSRange(location: 0, length: ns.length)
+            if let m = Self.ngachNgoOnlyRegex.firstMatch(in: street, range: range),
                m.range(at: 3).location != NSNotFound {
+                remainder = ns.substring(with: m.range(at: 3))
+            } else if let m = Self.ngoNgachOnlyRegex.firstMatch(in: street, range: range),
+                      m.range(at: 3).location != NSNotFound {
+                remainder = ns.substring(with: m.range(at: 3))
+            } else if let m = Self.alleyOnlyRegex.firstMatch(in: street, range: range),
+                      m.range(at: 3).location != NSNotFound {
                 remainder = ns.substring(with: m.range(at: 3))
             }
         }
@@ -114,17 +128,34 @@ public struct ParsedMapLink: Equatable, Sendable {
         return road.nonEmpty
     }
 
-    /// Alley-level fallback query for slash house numbers (e.g. `"47/84 Ngọc Khánh"` → `"Ngõ 84 Ngọc Khánh"`).
+    /// Alley-level fallback query for slash house numbers (`"47/84 Ngọc Khánh"` → `"Ngõ 84 Ngọc Khánh"`)
+    /// and nested alleys (`"Ngách 3 Ngõ 84 Ngọc Khánh"` → `"Ngõ 84 Ngọc Khánh"`).
     public var alleyQuery: String? {
-        guard let street = normalizedAddressStreet,
-              let number = LinkLookup.houseNumber(in: street),
-              number.contains("/"),
-              let alley = number.split(separator: "/").last else { return nil }
-        let parts = street.split(separator: " ", maxSplits: 1).map(String.init)
-        guard parts.count == 2 else { return nil }
-        let road = parts[1].trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !road.isEmpty else { return nil }
-        return "Ngõ \(alley) \(road)"
+        guard let street = normalizedAddressStreet else { return nil }
+        if let number = LinkLookup.houseNumber(in: street),
+           number.contains("/"),
+           let alley = number.split(separator: "/").last {
+            let parts = street.split(separator: " ", maxSplits: 1).map(String.init)
+            guard parts.count == 2 else { return nil }
+            let road = parts[1].trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !road.isEmpty else { return nil }
+            return "Ngõ \(alley) \(road)"
+        }
+        let ns = street as NSString
+        let range = NSRange(location: 0, length: ns.length)
+        if let m = Self.ngachNgoOnlyRegex.firstMatch(in: street, range: range) {
+            let ngo = ns.substring(with: m.range(at: 2))
+            let road = m.range(at: 3).location == NSNotFound ? "" : ns.substring(with: m.range(at: 3)).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !road.isEmpty else { return nil }
+            return "Ngõ \(ngo) \(road)"
+        }
+        if let m = Self.ngoNgachOnlyRegex.firstMatch(in: street, range: range) {
+            let ngo = ns.substring(with: m.range(at: 1))
+            let road = m.range(at: 3).location == NSNotFound ? "" : ns.substring(with: m.range(at: 3)).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !road.isEmpty else { return nil }
+            return "Ngõ \(ngo) \(road)"
+        }
+        return nil
     }
 
     /// The city/province from the full address (e.g. "Hà Nội"), dropping trailing country names
@@ -139,8 +170,11 @@ public struct ParsedMapLink: Equatable, Sendable {
               trailingCountries.contains(last.lowercased()) || last.allSatisfy(\.isNumber) {
             parts.removeLast()
         }
-        guard parts.count >= 2 else { return nil }
-        return parts.last
+        guard parts.count >= 2, let rawCity = parts.last else { return nil }
+        let city = rawCity
+            .replacingOccurrences(of: #"\s+\d{4,6}$"#, with: "", options: .regularExpression)
+            .trimmingCharacters(in: .whitespaces)
+        return city.nonEmpty
     }
 
     /// What to search Photon / Apple Maps for, best first: the street (with house number)
@@ -162,22 +196,39 @@ public struct ParsedMapLink: Equatable, Sendable {
     /// then the address in one string, with no coordinates anywhere. Split it back apart.
     /// Checking for a leading house-number/alley address (rather than any digit) preserves
     /// numbered business names ("7-Eleven", "Cộng 1989") and avoids splitting on HCMC wards
-    /// like "Phường 7, Quận 3".
+    /// like "Phường 7, Quận 3", while still splitting `"số nhà 101 Coffe Lá, ngách 3 Ng. 84..."`.
     static func splitCombined(_ text: String) -> (name: String?, address: String?) {
         let parts = text.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
-        if parts.count >= 2, !startsWithAddress(parts[0]), startsWithAddress(parts[1]) {
+        if parts.count >= 2, startsWithAddress(parts[1]),
+           !isBareHouseNumber(parts[0]),
+           (!startsWithAddress(parts[0]) || startsWithAlley(parts[1])) {
             return (parts[0], parts.dropFirst().joined(separator: ", "))
         }
         return looksLikeAddress(text) ? (nil, text) : (text, nil)
     }
 
+    /// True when `part` begins with an alley (`ngách`, `ngõ`, `hẻm`, etc.).
+    private static func startsWithAlley(_ part: String) -> Bool {
+        let trimmed = part.trimmingCharacters(in: .whitespaces)
+        let ns = trimmed as NSString
+        let range = NSRange(location: 0, length: ns.length)
+        return ngachNgoOnlyRegex.firstMatch(in: trimmed, range: range) != nil
+            || ngoNgachOnlyRegex.firstMatch(in: trimmed, range: range) != nil
+            || alleyOnlyRegex.firstMatch(in: trimmed, range: range) != nil
+    }
+
+    /// True when `part` is only a house number like `"22"` or `"Số 22"`.
+    private static func isBareHouseNumber(_ part: String) -> Bool {
+        let trimmed = part.trimmingCharacters(in: .whitespaces)
+        return trimmed.range(of: #"^(?:(?:số\s+nhà|so\s+nha|số|so)\s+)?\d+[\p{L}]?(?:/\d+[\p{L}]?)*$"#,
+                             options: [.regularExpression, .caseInsensitive]) != nil
+    }
+
     /// True when `part` begins with a house number ("13 P. Lò Đúc", "Số 22 ngõ 279...") or
-    /// alley ("Ngõ 279 Giảng Võ"), as opposed to a business name or ward/district ("Phường 7").
+    /// alley ("Ngõ 279 Giảng Võ", "Ngách 3 Ng. 84..."), as opposed to a business name or ward/district ("Phường 7").
     private static func startsWithAddress(_ part: String) -> Bool {
-        let normalized = normalizedStreet(part)
-        if LinkLookup.houseNumber(in: normalized) != nil { return true }
-        let ns = normalized as NSString
-        return alleyOnlyRegex.firstMatch(in: normalized, range: NSRange(location: 0, length: ns.length)) != nil
+        if LinkLookup.houseNumber(in: normalizedStreet(part)) != nil { return true }
+        return startsWithAlley(part)
     }
 
     /// Starts with a house number or alley, has a comma-separated address segment, or has 3+ comma-separated parts.
@@ -198,9 +249,19 @@ public struct ParsedMapLink: Equatable, Sendable {
         pattern: #"^(\d+[\p{L}]?)\s+(?:ngõ|ngo|ng\.?|hẻm|hem)\s+(\d+[\p{L}]?)\s+(?:ngách|ngach|ngh\.?)\s+(\d+[\p{L}]?)\s*(.*)$"#,
         options: [.caseInsensitive]
     )
-    /// Alley without a house number: "Ngõ 279 P. Giảng Võ".
+    /// Alley-only nested form: "ngách 3 Ng. 84 P. Ngọc Khánh".
+    private static let ngachNgoOnlyRegex = try! NSRegularExpression(
+        pattern: #"^(?:ngách|ngach|ngh\.?)\s+(\d+[\p{L}]?)\s+(?:ngõ|ngo|ng\.?|hẻm|hem)\s+(\d+[\p{L}]?)\s*(.*)$"#,
+        options: [.caseInsensitive]
+    )
+    /// Reversed alley-only nested form: "Ngõ 84 Ngách 3 P. Ngọc Khánh".
+    private static let ngoNgachOnlyRegex = try! NSRegularExpression(
+        pattern: #"^(?:ngõ|ngo|ng\.?|hẻm|hem)\s+(\d+[\p{L}]?)\s+(?:ngách|ngach|ngh\.?)\s+(\d+[\p{L}]?)\s*(.*)$"#,
+        options: [.caseInsensitive]
+    )
+    /// Alley without a house number: "Ngõ 279 P. Giảng Võ" or "Ngách 3 P. Ngọc Khánh".
     private static let alleyOnlyRegex = try! NSRegularExpression(
-        pattern: #"^(ngõ|ngo|ng\.?|hẻm|hem)\s+(\d+[\p{L}]?)\s*(.*)$"#,
+        pattern: #"^(ngách|ngach|ngh\.?|ngõ|ngo|ng\.?|hẻm|hem)\s+(\d+[\p{L}]?(?:/\d+[\p{L}]?)*)\s*(.*)$"#,
         options: [.caseInsensitive]
     )
 
@@ -236,8 +297,28 @@ public struct ParsedMapLink: Equatable, Sendable {
             let road = withoutPrefix(group(4))
             return road.isEmpty ? number : "\(number) \(road)"
         }
+        if let m = ngachNgoOnlyRegex.firstMatch(in: cleaned, range: range) {
+            let ngach = ns.substring(with: m.range(at: 1))
+            let ngo = ns.substring(with: m.range(at: 2))
+            let road = withoutPrefix(m.range(at: 3).location == NSNotFound ? "" : ns.substring(with: m.range(at: 3)))
+            let prefix = "Ngách \(ngach) Ngõ \(ngo)"
+            return road.isEmpty ? prefix : "\(prefix) \(road)"
+        }
+        if let m = ngoNgachOnlyRegex.firstMatch(in: cleaned, range: range) {
+            let ngo = ns.substring(with: m.range(at: 1))
+            let ngach = ns.substring(with: m.range(at: 2))
+            let road = withoutPrefix(m.range(at: 3).location == NSNotFound ? "" : ns.substring(with: m.range(at: 3)))
+            let prefix = "Ngách \(ngach) Ngõ \(ngo)"
+            return road.isEmpty ? prefix : "\(prefix) \(road)"
+        }
         if let m = alleyOnlyRegex.firstMatch(in: cleaned, range: range) {
-            let kind = ns.substring(with: m.range(at: 1))
+            let rawKind = ns.substring(with: m.range(at: 1))
+            let lowerKind = rawKind.lowercased()
+            let kind: String = if lowerKind == "ngh" || lowerKind == "ngh." || lowerKind == "ngach" || lowerKind == "ngách" {
+                "Ngách"
+            } else {
+                rawKind
+            }
             let alley = ns.substring(with: m.range(at: 2))
             let road = withoutPrefix(ns.substring(with: m.range(at: 3)))
             return road.isEmpty ? "\(kind) \(alley)" : "\(kind) \(alley) \(road)"
@@ -332,7 +413,7 @@ public enum LinkLookup {
     }
 
     private static let genericBusinessWords: Set<String> = [
-        "cafe", "caffe", "coffee", "tea", "bistro", "bar", "pub", "shop", "store",
+        "cafe", "caffe", "coffe", "coffee", "tea", "bistro", "bar", "pub", "shop", "store",
         "restaurant", "kitchen", "bakery", "hotel", "spa", "salon", "clinic", "studio",
         "quan", "tiem", "nha", "hang", "pho", "bun", "com", "tra", "ca", "phe", "the",
         "and", "va", "co", "so", "cs", "cs1", "cs2", "cs3", "chi", "nhanh",
@@ -499,29 +580,13 @@ public enum MapLinkParser {
 
     private static let mobileUserAgent =
         "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"
-    private static let desktopUserAgent =
-        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15"
 
     private static func followShortLink(_ initial: ParsedMapLink, shortURL: URL) async -> ParsedMapLink {
-        let mobile = await fetchShortLink(initial, shortURL: shortURL, userAgent: mobileUserAgent)
-        if mobile.coordinate != nil { return mobile }
-        // Mobile Google Maps short links often redirect to `?q=Name,+Address&ftid=...` without
-        // coordinates; a desktop UA frequently redirects to `/@lat,lon` or embeds `!3d!4d` / staticmap.
-        let desktop = await fetchShortLink(initial, shortURL: shortURL, userAgent: desktopUserAgent)
-        if desktop.coordinate != nil {
-            if desktop.label != nil || mobile.label == nil { return desktop }
-            return ParsedMapLink(coordinate: desktop.coordinate, isExactPin: desktop.isExactPin,
-                                 label: mobile.label, shortURL: nil)
-        }
-        return mobile.shortURL == nil ? mobile : desktop
-    }
-
-    private static func fetchShortLink(_ initial: ParsedMapLink, shortURL: URL, userAgent: String) async -> ParsedMapLink {
         let tracker = RedirectTracker()
         var request = URLRequest(url: shortURL)
         request.httpMethod = "GET"
         request.timeoutInterval = 8
-        request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
+        request.setValue(mobileUserAgent, forHTTPHeaderField: "User-Agent")
 
         var responseData: Data?
         var finalURL: URL?
@@ -729,9 +794,36 @@ public enum MapLinkParser {
         if let pin = lastMatchCoordinate(in: normalized, regex: bangPinRegex) {
             return ParsedMapLink(coordinate: pin, isExactPin: true, label: fallbackLabel, shortURL: nil)
         }
-        // og:image / static map of the place: centred on it.
-        if let centre = firstMatchCoordinate(in: normalized, regex: staticMapCenterRegex) {
+        // og:image / static map of the place: centred on it, ignoring Google's dummy US-center / low-zoom fallback.
+        if let centre = staticMapCoordinate(in: normalized) {
             return ParsedMapLink(coordinate: centre, isExactPin: false, label: fallbackLabel, shortURL: nil)
+        }
+        return nil
+    }
+
+    private static let staticMapZoomRegex = try! NSRegularExpression(
+        pattern: #"zoom=([0-9]+)"#,
+        options: [.caseInsensitive]
+    )
+
+    private static func staticMapCoordinate(in text: String) -> Coordinate? {
+        let ns = text as NSString
+        for match in staticMapCenterRegex.matches(in: text, range: NSRange(location: 0, length: ns.length)) {
+            guard match.numberOfRanges >= 3 else { continue }
+            let latStr = ns.substring(with: match.range(at: 1))
+            let lonStr = ns.substring(with: match.range(at: 2))
+            guard let lat = Double(latStr), let lon = Double(lonStr),
+                  isValidCoordinate(lat: lat, lon: lon) else { continue }
+            if abs(lat - 37.0625) < 0.01 && abs(lon - -95.677068) < 0.01 { continue }
+            let tailStart = match.range.location + match.range.length
+            let tailLen = min(120, ns.length - tailStart)
+            if tailLen > 0,
+               let zm = staticMapZoomRegex.firstMatch(in: text, range: NSRange(location: tailStart, length: tailLen)),
+               let zoom = Int(ns.substring(with: zm.range(at: 1))),
+               zoom <= 6 {
+                continue
+            }
+            return Coordinate(lat: lat, lon: lon)
         }
         return nil
     }

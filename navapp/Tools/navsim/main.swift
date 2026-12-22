@@ -527,6 +527,23 @@ if alphaCheck {
           && numberedLineBiz?.roadName == "Ngọc Khánh",
           "Business name with digit does not swallow following address line (got \(String(describing: numberedLineBiz?.businessName)) / \(String(describing: numberedLineBiz?.roadName)))")
 
+    let coffeLa = MapLinkParser.parse("https://www.google.com/maps?q=s%E1%BB%91+nh%C3%A0+101+Coffe+L%C3%A1,+ng%C3%A1ch+3+Ng.+84+P.+Ng%E1%BB%8Dc+Kh%C3%A1nh,+Gi%E1%BA%A3ng+V%C3%B5,+H%C3%A0+N%E1%BB%99i+100000&ftid=0x3135ab0057a0e691:0xca07a26a026a4317&entry=gps")
+    check(coffeLa?.businessName == "số nhà 101 Coffe Lá"
+          && coffeLa?.shortBusinessName == "Coffe Lá"
+          && coffeLa?.normalizedAddressStreet == "Ngách 3 Ngõ 84 Ngọc Khánh"
+          && coffeLa?.roadName == "Ngọc Khánh"
+          && coffeLa?.alleyQuery == "Ngõ 84 Ngọc Khánh"
+          && coffeLa?.addressCity == "Hà Nội",
+          "Real Coffe Lá short link splits name, alley-only street, roadName, alleyQuery, and postal-stripped city (got \(String(describing: coffeLa?.businessName)) / \(String(describing: coffeLa?.shortBusinessName)) / \(String(describing: coffeLa?.normalizedAddressStreet)) / \(String(describing: coffeLa?.roadName)) / \(String(describing: coffeLa?.alleyQuery)) / \(String(describing: coffeLa?.addressCity)))")
+    check(ParsedMapLink.normalizedStreet("Ngõ 84 Ngách 3 P. Ngọc Khánh") == "Ngách 3 Ngõ 84 Ngọc Khánh",
+          "Reversed alley-only ngõ + ngách normalizes cleanly")
+    check(ParsedMapLink.normalizedStreet("Ngách 3 P. Ngọc Khánh") == "Ngách 3 Ngọc Khánh",
+          "Single ngách alley-only drops P. prefix")
+    check(LinkLookup.matchesBusinessName("Coffe Lá", in: OpenMapServices.Place(name: "Coffee Lá", detail: "", coordinate: pin)),
+          "matchesBusinessName treats coffe as generic so Coffe Lá matches Coffee Lá")
+    check(MapLinkParser.parse("22, Ngõ 279 P. Giảng Võ, Hà Nội\nhttps://maps.app.goo.gl/z")?.businessName == nil,
+          "Bare house number before comma is not mistaken for a business name")
+
     let gmQLabel = MapLinkParser.parse("https://maps.google.com/?q=21.0285,105.8542(Ho+Hoan+Kiem)")
     check(near(gmQLabel?.coordinate, 21.0285, 105.8542) && gmQLabel?.isExactPin == true && gmQLabel?.label == "Ho Hoan Kiem",
           "Google ?q=lat,lon(Label) extracts exact pin and label")
