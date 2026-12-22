@@ -670,6 +670,31 @@ if alphaCheck {
     check(MapLinkParser.isPlaceholderCoordinate(lat: 0, lon: 0),
           "isPlaceholderCoordinate identifies (0, 0)")
 
+    let googleMapsPlaceholder = MapLinkParser.parse("Google Maps\nhttps://maps.app.goo.gl/abc")
+    check(googleMapsPlaceholder?.shortURL?.absoluteString == "https://maps.app.goo.gl/abc"
+          && googleMapsPlaceholder?.label == nil
+          && googleMapsPlaceholder?.businessName == nil
+          && googleMapsPlaceholder?.textLines.isEmpty == true,
+          "Placeholder 'Google Maps' line is stripped from shared short link")
+    let loadingPlaceholder = MapLinkParser.parse("Loading...\nhttps://maps.app.goo.gl/abc")
+    check(loadingPlaceholder?.label == nil
+          && loadingPlaceholder?.businessName == nil
+          && loadingPlaceholder?.textLines.isEmpty == true,
+          "Placeholder 'Loading...' line is stripped from shared short link")
+    check(MapLinkParser.parse("https://maps.google.com/?q=Google+Maps") == nil,
+          "Google Maps ?q=Google+Maps placeholder is ignored")
+    let droppedPin = MapLinkParser.parse("https://maps.google.com/?q=Dropped+Pin&ll=21.0285,105.8542")
+    check(near(droppedPin?.coordinate, 21.0285, 105.8542) && droppedPin?.label == nil,
+          "Dropped Pin preserves exact pin while dropping placeholder label")
+    let ftidOnly = MapLinkParser.parse("https://maps.google.com/?ftid=0x3135ab0052cfe7bb:0xf593058ae722dadd")
+    check(ftidOnly != nil && ftidOnly?.coordinate == nil && ftidOnly?.label == nil && ftidOnly?.resolvedURL != nil,
+          "ftid-only Google Maps URL is accepted for WebMapResolver")
+    let cidOnly = MapLinkParser.parse("https://maps.google.com/?cid=1234567890")
+    check(cidOnly != nil && cidOnly?.resolvedURL != nil,
+          "cid-only Google Maps URL is accepted for WebMapResolver")
+    check(MapLinkParser.parse("https://maps.google.com/?entry=gps") == nil,
+          "Bare Google Maps ?entry=gps URL without coords/label/id is rejected")
+
     let gmQLabel = MapLinkParser.parse("https://maps.google.com/?q=21.0285,105.8542(Ho+Hoan+Kiem)")
     check(near(gmQLabel?.coordinate, 21.0285, 105.8542) && gmQLabel?.isExactPin == true && gmQLabel?.label == "Ho Hoan Kiem",
           "Google ?q=lat,lon(Label) extracts exact pin and label")

@@ -703,17 +703,18 @@ public enum MapLinkParser {
     private static let mobileUserAgent =
         "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"
 
-    private static func followShortLink(_ initial: ParsedMapLink, shortURL: URL) async -> ParsedMapLink {
+    private static func attemptShortLink(_ initial: ParsedMapLink, shortURL: URL,
+                                         timeout: TimeInterval) async -> ParsedMapLink? {
         let tracker = RedirectTracker()
         let config = URLSessionConfiguration.ephemeral
-        config.timeoutIntervalForRequest = 8
-        config.timeoutIntervalForResource = 10
+        config.timeoutIntervalForRequest = timeout
+        config.timeoutIntervalForResource = timeout + 2
         let session = URLSession(configuration: config, delegate: tracker, delegateQueue: nil)
         defer { session.invalidateAndCancel() }
 
         var request = URLRequest(url: shortURL)
         request.httpMethod = "GET"
-        request.timeoutInterval = 8
+        request.timeoutInterval = timeout
         request.setValue(mobileUserAgent, forHTTPHeaderField: "User-Agent")
 
         var responseData: Data?
@@ -743,7 +744,34 @@ public enum MapLinkParser {
             return bodyParsed
         }
 
-        return initial
+        return nil
+    }
+
+    private static func followShortLink(_ initial: ParsedMapLink, shortURL: URL) async -> ParsedMapLink {
+        var best: ParsedMapLink?
+        if let first = await attemptShortLink(initial, shortURL: shortURL, timeout: 4.5) {
+            if first.coordinate != nil || first.label != nil {
+                return first
+            }
+            best = first
+        }
+
+        try? await Task.sleep(nanoseconds: 300_000_000)
+        if let second = await attemptShortLink(initial, shortURL: shortURL, timeout: 5.0) {
+            if second.coordinate != nil || second.label != nil {
+                return second
+            }
+            best = second
+        }
+
+        if best == nil {
+            try? await Task.sleep(nanoseconds: 600_000_000)
+            if let third = await attemptShortLink(initial, shortURL: shortURL, timeout: 6.0) {
+                return third
+            }
+        }
+
+        return best ?? initial
     }
 
     // MARK: - Internal URL parsing
@@ -870,7 +898,9 @@ public enum MapLinkParser {
             fallbackLabel: fallbackLabel
         )
 
-        guard coordinate != nil || label != nil else { return nil }
+        let hasGooglePlaceID = isGoogleMaps
+            && (queryValue("ftid", in: items) != nil || queryValue("cid", in: items) != nil)
+        guard coordinate != nil || label != nil || hasGooglePlaceID else { return nil }
         return ParsedMapLink(coordinate: coordinate, isExactPin: isExactPin, label: label,
                              shortURL: nil, resolvedURL: url)
     }
@@ -1057,14 +1087,32 @@ public enum MapLinkParser {
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .trimmingCharacters(in: CharacterSet(charactersIn: "-–—:,|"))
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        let fallback: String? = (!remainder.isEmpty && remainder.count <= 120) ? remainder : nil
+        let fallback: String? = (!remainder.isEmpty && remainder.count <= 120 && !isPlaceholderLabel(remainder))
+            ? remainder
+            : nil
         let lines = (before + "\n" + after)
             .split(whereSeparator: \.isNewline)
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines)
                 .trimmingCharacters(in: CharacterSet(charactersIn: "-–—:|")) }
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty && $0.count <= 200 }
+            .filter { !$0.isEmpty && $0.count <= 200 && !isPlaceholderLabel($0) }
         return (url, fallback, lines)
+    }
+
+    private static let placeholderLabels: Set<String> = [
+        "google maps", "maps", "apple maps", "openstreetmap",
+        "loading", "loading...", "loading…", "đang tải", "đang tải...", "đang tải…",
+        "shared location", "vị trí được chia sẻ",
+        "dropped pin", "marked location", "ghim đã thả", "vị trí đã đánh dấu",
+        "unnamed road", "đường không tên",
+    ]
+
+    private static func isPlaceholderLabel(_ text: String) -> Bool {
+        let normalized = text
+            .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        return normalized.isEmpty || placeholderLabels.contains(normalized)
     }
 
     private static func extractPlaceLabel(
@@ -1122,7 +1170,7 @@ public enum MapLinkParser {
         let trimmed = raw
             .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return nil }
+        guard !trimmed.isEmpty, !isPlaceholderLabel(trimmed) else { return nil }
         // Ignore raw coordinate strings and DMS labels like 21°01'42.6"N 105°51'15.1"E.
         if parseCoordinatePair(trimmed) != nil { return nil }
         let ns = trimmed as NSString
@@ -1257,7 +1305,15 @@ public enum MapLinkParser {
                 let parsed = MapLinkParser.parseURL(targetURL, fallbackLabel: nil, depth: 0)
                 let rank: Int
                 if let parsed, parsed.shortURL == nil {
-                    rank = parsed.coordinate != nil ? 2 : (parsed.label != nil ? 1 : 0)
+                    if parsed.coordinate != nil {
+                        rank = 3
+                    } else if parsed.label != nil {
+                        rank = 2
+                    } else if parsed.resolvedURL != nil {
+                        rank = 1
+                    } else {
+                        rank = 0
+                    }
                 } else {
                     rank = 0
                 }
@@ -1265,7 +1321,7 @@ public enum MapLinkParser {
                     _bestURL = targetURL
                     _bestRank = rank
                 }
-                if rank >= 1 {
+                if rank >= 2 {
                     // Stop as soon as we have a resolved map URL (coordinates or `?q=`/`/place/` label)
                     // instead of following further redirects and downloading an 800 KB JS page.
                     return false

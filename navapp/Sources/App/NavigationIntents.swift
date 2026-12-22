@@ -98,6 +98,7 @@ struct OpenMapLinkIntent: AppIntent {
     @MainActor
     func perform() async throws -> some IntentResult & ProvidesDialog {
         let coordinator = AppCoordinator.shared
+        coordinator.syncSearchLocation()
         let place = await coordinator.search.openMapLink(
             link,
             onAutoStart: startImmediately ? { coordinator.nav.start(to: $0) } : nil
@@ -134,6 +135,7 @@ struct NavigateToPlaceIntent: AppIntent {
     @MainActor
     func perform() async throws -> some IntentResult & ProvidesDialog {
         let coordinator = AppCoordinator.shared
+        coordinator.syncSearchLocation()
         if let mode = travelMode {
             coordinator.nav.costing = mode.costing
         }

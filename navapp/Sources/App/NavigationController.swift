@@ -161,6 +161,9 @@ final class NavigationController: NSObject, ObservableObject {
         super.init()
         manager.delegate = self
         manager.desiredAccuracy = kCLLocationAccuracyHundredMeters
+        if let cached = bestKnownLocation {
+            location = cached
+        }
         server.onStateChange = { [weak self] state in
             Task { @MainActor in self?.serverStateChanged(state) }
         }
@@ -189,6 +192,18 @@ final class NavigationController: NSObject, ObservableObject {
     }
 
     // MARK: Location
+
+    /// Synchronously reads iOS's already-warm cached location (e.g. from Google Maps) if valid and recent.
+    var bestKnownLocation: CLLocation? {
+        if let location { return location }
+        guard let cached = manager.location,
+              cached.horizontalAccuracy >= 0,
+              cached.horizontalAccuracy <= 1_000,
+              abs(cached.timestamp.timeIntervalSinceNow) < 3_600 else {
+            return nil
+        }
+        return cached
+    }
 
     func requestLocation() {
         switch manager.authorizationStatus {

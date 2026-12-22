@@ -10,9 +10,24 @@ final class AppCoordinator: ObservableObject {
     let nav = NavigationController()
     let search = SearchModel()
 
-    private init() {}
+    private init() {
+        if let loc = nav.bestKnownLocation {
+            search.near = loc
+        }
+    }
+
+    /// Ensures `search.near` has iOS's cached GPS fix immediately on cold launches from Shortcuts/URLs.
+    func syncSearchLocation() {
+        if search.near == nil, let loc = nav.bestKnownLocation {
+            search.near = loc
+        }
+        if nav.location == nil, nav.phase == .idle {
+            nav.requestLocation()
+        }
+    }
 
     func handleIncomingURL(_ url: URL) {
+        syncSearchLocation()
         let action: IncomingAppAction
         if let parsed = MapLinkParser.parseAppURL(url) {
             action = parsed
