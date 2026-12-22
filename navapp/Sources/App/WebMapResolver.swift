@@ -3,13 +3,66 @@ import Foundation
 import WebKit
 
 /// Off-screen `WKWebView` fallback used only when a Google Maps link has no coordinates in its
-/// redirect URL and Apple Maps / OSM could not find an exact pin. Lets Google Maps Lite run its
-/// own JS briefly until the URL or DOM exposes a zoomed-in coordinate (`!3d!4d`, `@lat,lon,13+z`,
-/// or `staticmap`), then tears down immediately with no cookies or cache saved.
+/// redirect URL and Apple Maps / OSM could not find an exact pin.
+///
+/// Optimized for minimal mobile data, battery, and GPU load:
+/// - Skips automatically in Low Power Mode and blocks Low Data Mode (`allowsConstrainedNetworkAccess = false`).
+/// - Uses a native `WKContentRuleList` to block all images, stylesheets, fonts, media, map tiles, and telemetry.
+/// - Uses a tiny `64×64` non-persistent off-screen webview that tears down the millisecond a coordinate appears.
+/// - Hooks `history.replaceState` / `pushState` / `hashchange` via `WKUserScript` instead of tight JS polling.
 @MainActor
 final class WebMapResolver: NSObject, WKNavigationDelegate {
     private static let mobileUserAgent =
         "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"
+
+    private static let messageName = "pebbleCoord"
+    private static let ruleListIdentifier = "pebbleopennav-map-resolver-rules-v1"
+
+    /// Native WebKit content-blocker rules: drop all visual assets, tiles, photos, and telemetry.
+    private static let contentRulesJSON = """
+    [
+      {
+        "trigger": {
+          "url-filter": ".*",
+          "resource-type": ["image", "style-sheet", "font", "media"]
+        },
+        "action": { "type": "block" }
+      },
+      {
+        "trigger": {
+          "url-filter": ".*(/maps/vt|streetviewpixels|googleusercontent\\\\.com|khms[0-9]*\\\\.googleapis\\\\.com|mts[0-9]*\\\\.googleapis\\\\.com|log204|gen_204|play\\\\.google\\\\.com/log).*"
+        },
+        "action": { "type": "block" }
+      }
+    ]
+    """
+
+    /// Push-based hook injected at document start so SPA URL updates report back immediately.
+    private static let urlHookScript = """
+    (function() {
+      function send(u) {
+        try {
+          if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.pebbleCoord) {
+            window.webkit.messageHandlers.pebbleCoord.postMessage(String(u || location.href || ""));
+          }
+        } catch (e) {}
+      }
+      var origReplace = history.replaceState;
+      history.replaceState = function() {
+        var r = origReplace.apply(this, arguments);
+        send(location.href);
+        return r;
+      };
+      var origPush = history.pushState;
+      history.pushState = function() {
+        var r = origPush.apply(this, arguments);
+        send(location.href);
+        return r;
+      };
+      window.addEventListener("hashchange", function() { send(location.href); });
+      window.addEventListener("popstate", function() { send(location.href); });
+    })();
+    """
 
     private static let probeScript = """
     (function() {
@@ -22,16 +75,20 @@ final class WebMapResolver: NSObject, WKNavigationDelegate {
     })()
     """
 
+    private static var cachedRuleList: WKContentRuleList?
+
     private var webView: WKWebView?
     private var urlObservation: NSKeyValueObservation?
     private var pollTask: Task<Void, Never>?
     private var continuation: CheckedContinuation<Coordinate?, Never>?
     private var finished = false
 
-    static func resolveCoordinate(for url: URL, timeoutSeconds: Double = 6.0) async -> Coordinate? {
+    static func resolveCoordinate(for url: URL, timeoutSeconds: Double = 5.0) async -> Coordinate? {
+        guard !ProcessInfo.processInfo.isLowPowerModeEnabled else { return nil }
+        let ruleList = await loadRuleList()
         let resolver = WebMapResolver()
         return await withTaskCancellationHandler {
-            await resolver.run(url: url, timeoutSeconds: timeoutSeconds)
+            await resolver.run(url: url, ruleList: ruleList, timeoutSeconds: timeoutSeconds)
         } onCancel: {
             Task { @MainActor in
                 resolver.finish(nil)
@@ -39,15 +96,43 @@ final class WebMapResolver: NSObject, WKNavigationDelegate {
         }
     }
 
-    private func run(url: URL, timeoutSeconds: Double) async -> Coordinate? {
+    private static func loadRuleList() async -> WKContentRuleList? {
+        if let cached = cachedRuleList { return cached }
+        guard let store = WKContentRuleListStore.default() else { return nil }
+        let list: WKContentRuleList? = await withCheckedContinuation { cont in
+            store.compileContentRuleList(
+                forIdentifier: ruleListIdentifier,
+                encodedContentRuleList: contentRulesJSON
+            ) { list, _ in
+                cont.resume(returning: list)
+            }
+        }
+        if let list { cachedRuleList = list }
+        return list
+    }
+
+    private func run(url: URL, ruleList: WKContentRuleList?, timeoutSeconds: Double) async -> Coordinate? {
         await withCheckedContinuation { cont in
             self.continuation = cont
 
+            let controller = WKUserContentController()
+            if let ruleList {
+                controller.add(ruleList)
+            }
+            controller.addUserScript(WKUserScript(
+                source: Self.urlHookScript,
+                injectionTime: .atDocumentStart,
+                forMainFrameOnly: true
+            ))
+            controller.add(WeakScriptMessageHandler(owner: self), name: Self.messageName)
+
             let config = WKWebViewConfiguration()
             config.websiteDataStore = .nonPersistent()
+            config.userContentController = controller
             config.defaultWebpagePreferences.allowsContentJavaScript = true
 
-            let view = WKWebView(frame: CGRect(x: 0, y: 0, width: 390, height: 844), configuration: config)
+            // Tiny non-zero viewport keeps GPU/backing-store memory negligible while JS still initializes.
+            let view = WKWebView(frame: CGRect(x: 0, y: 0, width: 64, height: 64), configuration: config)
             view.customUserAgent = Self.mobileUserAgent
             view.navigationDelegate = self
             self.webView = view
@@ -62,8 +147,10 @@ final class WebMapResolver: NSObject, WKNavigationDelegate {
 
             var request = URLRequest(url: url)
             request.timeoutInterval = timeoutSeconds
+            request.allowsConstrainedNetworkAccess = false
             view.load(request)
 
+            // Infrequent fallback probe for DOM-only meta/canonical tags if history hooks don't fire.
             let deadline = Date().addingTimeInterval(timeoutSeconds)
             self.pollTask = Task { @MainActor [weak self] in
                 while let self, !self.finished, Date() < deadline {
@@ -71,6 +158,8 @@ final class WebMapResolver: NSObject, WKNavigationDelegate {
                         self.finish(nil)
                         return
                     }
+                    try? await Task.sleep(nanoseconds: 800_000_000)
+                    guard !self.finished, !Task.isCancelled else { break }
                     if let current = self.webView?.url?.absoluteString {
                         self.inspect(current)
                         if self.finished { return }
@@ -80,14 +169,13 @@ final class WebMapResolver: NSObject, WKNavigationDelegate {
                         self.inspect(snippet)
                         if self.finished { return }
                     }
-                    try? await Task.sleep(nanoseconds: 350_000_000)
                 }
                 self?.finish(nil)
             }
         }
     }
 
-    private func inspect(_ text: String) {
+    fileprivate func inspect(_ text: String) {
         guard !finished else { return }
         if let coord = MapLinkParser.extractZoomedCoordinate(fromWebText: text) {
             finish(coord)
@@ -101,6 +189,7 @@ final class WebMapResolver: NSObject, WKNavigationDelegate {
         pollTask = nil
         urlObservation?.invalidate()
         urlObservation = nil
+        webView?.configuration.userContentController.removeScriptMessageHandler(forName: Self.messageName)
         webView?.stopLoading()
         webView?.navigationDelegate = nil
         webView = nil
@@ -142,16 +231,32 @@ final class WebMapResolver: NSObject, WKNavigationDelegate {
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
         let nsError = error as NSError
-        // Ignore cancellations caused by us stopping early or blocking app-launch schemes.
+        // Ignore cancellations caused by stopping early, blocking app schemes, or Low Data Mode.
         if nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled { return }
         if nsError.domain == "WebKitErrorDomain" && nsError.code == 102 { return }
         finish(nil)
     }
 }
+
+/// Breaks the strong retain cycle between `WKUserContentController` and `WebMapResolver`.
+private final class WeakScriptMessageHandler: NSObject, WKScriptMessageHandler {
+    private weak var owner: WebMapResolver?
+
+    init(owner: WebMapResolver) {
+        self.owner = owner
+    }
+
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard let text = message.body as? String else { return }
+        Task { @MainActor [weak owner] in
+            owner?.inspect(text)
+        }
+    }
+}
 #else
 @MainActor
 enum WebMapResolver {
-    static func resolveCoordinate(for url: URL, timeoutSeconds: Double = 6.0) async -> Coordinate? {
+    static func resolveCoordinate(for url: URL, timeoutSeconds: Double = 5.0) async -> Coordinate? {
         nil
     }
 }
