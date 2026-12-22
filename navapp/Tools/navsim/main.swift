@@ -480,6 +480,48 @@ if alphaCheck {
     check(LinkLookup.pick(from: [near1], near: pin, tolerance: 1_500)?.name == "Far",
           "LinkLookup.pick honors custom tolerance for street-anchored business lookup")
 
+    let memoria = MapLinkParser.parse("Memoria Caffè & Bistro\n47 Ng. 84 P. Ngọc Khánh, Giảng Võ, Hà Nội\nhttps://maps.app.goo.gl/mem")
+    check(memoria?.businessName == "Memoria Caffè & Bistro"
+          && memoria?.shortBusinessName == "Memoria Caffè"
+          && memoria?.roadName == "Ngọc Khánh"
+          && memoria?.alleyQuery == "Ngõ 84 Ngọc Khánh",
+          "Memoria Caffè parses businessName, shortBusinessName, roadName, alleyQuery (got \(String(describing: memoria?.businessName)) / \(String(describing: memoria?.shortBusinessName)) / \(String(describing: memoria?.roadName)) / \(String(describing: memoria?.alleyQuery)))")
+    let wrongRoadHit = OpenMapServices.Place(name: "Quảng Khánh", detail: "Tây Hồ, Hà Nội", coordinate: pin)
+    let rightRoadHit = OpenMapServices.Place(name: "Ngõ 84 Phố Ngọc Khánh", detail: "Ba Đình, Hà Nội", coordinate: pin)
+    let loDucAsciiHit = OpenMapServices.Place(name: "13 Lo Duc, Hanoi", detail: "", coordinate: pin)
+    check(!LinkLookup.matchesRoad("Ngọc Khánh", in: wrongRoadHit), "Quảng Khánh does not match Ngọc Khánh")
+    check(LinkLookup.matchesRoad("Ngọc Khánh", in: rightRoadHit), "Ngõ 84 Phố Ngọc Khánh matches Ngọc Khánh")
+    check(LinkLookup.matchesRoad("Lò Đúc", in: loDucAsciiHit), "matchesRoad folds Vietnamese đ → d")
+    check(LinkLookup.pick(from: [wrongRoadHit], near: nil, road: "Ngọc Khánh") == nil,
+          "LinkLookup.pick(..., road:) rejects wrong road name")
+    check(LinkLookup.matchesBusinessName("Memoria Caffè & Bistro", in: OpenMapServices.Place(name: "Memoria Caffe", detail: "", coordinate: pin)),
+          "matchesBusinessName matches Memoria Caffè & Bistro ↔ Memoria Caffe")
+    check(LinkLookup.matchesBusinessName("Book Coffee Shop", in: OpenMapServices.Place(name: "Book Coffee Shop", detail: "", coordinate: pin)),
+          "matchesBusinessName matches Book Coffee Shop")
+    check(LinkLookup.matchesBusinessName("Phở Thìn", in: OpenMapServices.Place(name: "Phở Thìn 13 Lò Đúc", detail: "", coordinate: pin)),
+          "matchesBusinessName matches Phở Thìn ↔ Phở Thìn 13 Lò Đúc")
+    check(LinkLookup.matchesBusinessName("7-Eleven", in: OpenMapServices.Place(name: "7-Eleven", detail: "", coordinate: pin)),
+          "matchesBusinessName matches 7-Eleven")
+    check(!LinkLookup.matchesBusinessName("Sẻ Café", in: OpenMapServices.Place(name: "Giảng Võ", detail: "", coordinate: pin)),
+          "matchesBusinessName rejects Sẻ Café ↔ Giảng Võ")
+    check(!LinkLookup.matchesBusinessName("Sẻ Café", in: OpenMapServices.Place(name: "Highlands Coffee", detail: "", coordinate: pin)),
+          "matchesBusinessName rejects Sẻ Café ↔ Highlands Coffee")
+    check(!LinkLookup.matchesBusinessName("Phở Thìn", in: OpenMapServices.Place(name: "Phở Bát Đàn", detail: "", coordinate: pin)),
+          "matchesBusinessName rejects Phở Thìn ↔ Phở Bát Đàn")
+    let phoHue = MapLinkParser.parse("10 Phố Huế, Hai Bà Trưng, Hà Nội\nhttps://maps.app.goo.gl/ph")
+    check(phoHue?.roadName == "Phố Huế", "roadName preserves Phố Huế (got \(String(describing: phoHue?.roadName)))")
+    let taySon = MapLinkParser.parse("5B Ngách 12 Ngõ 34 Phố Tây Sơn, Hà Nội\nhttps://maps.app.goo.gl/ts")
+    check(taySon?.roadName == "Tây Sơn" && taySon?.alleyQuery == "Ngõ 34 Phố Tây Sơn",
+          "roadName drops Phố on multi-word Tây Sơn and builds alleyQuery (got \(String(describing: taySon?.roadName)) / \(String(describing: taySon?.alleyQuery)))")
+    check(MapLinkParser.parse("Veggie Castle - Buffet Chay\nhttps://maps.app.goo.gl/v")?.shortBusinessName == "Veggie Castle",
+          "shortBusinessName splits on ' - '")
+    check(MapLinkParser.parse("Taco Nón Lá (cs1)\nhttps://maps.app.goo.gl/t")?.shortBusinessName == "Taco Nón Lá",
+          "shortBusinessName splits on ' ('")
+    check(MapLinkParser.parse("7-Eleven\nhttps://maps.app.goo.gl/7")?.shortBusinessName == nil,
+          "shortBusinessName keeps 7-Eleven intact")
+    check(MapLinkParser.parse("AT & T\nhttps://maps.app.goo.gl/a")?.shortBusinessName == nil,
+          "shortBusinessName does not shorten AT & T (< 4 chars before ' & ')")
+
     let gmQLabel = MapLinkParser.parse("https://maps.google.com/?q=21.0285,105.8542(Ho+Hoan+Kiem)")
     check(near(gmQLabel?.coordinate, 21.0285, 105.8542) && gmQLabel?.isExactPin == true && gmQLabel?.label == "Ho Hoan Kiem",
           "Google ?q=lat,lon(Label) extracts exact pin and label")

@@ -209,14 +209,22 @@ final class SearchModel: NSObject, ObservableObject {
     }
 
     /// Turns a parsed link into a place. In order:
-    ///  1. the street, then the business name, looked up in Apple Maps and Photon. When the link
-    ///     also has coordinates, a hit only counts if it lies within `LinkLookup.toleranceMeters`
-    ///     of them: otherwise those services have the wrong place, or not this one.
-    ///  2. the link's own coordinates, named from the link's label, else the reverse-geocoded
-    ///     name, else "Shared Location" (the coordinates go in the detail line).
-    ///  3. nothing, for a link with neither coordinates nor a findable name.
+    ///  1. Apple Maps business-name search (full name, then shortened name before `&`/`-`/`(`).
+    ///     When the link has coordinates, only hits within `LinkLookup.toleranceMeters` count;
+    ///     without coordinates, prefer hits matching the house number + road, or at least the road.
+    ///  2. Road-verified address lookup (full street, then alley-only, then road-only) so a fuzzy
+    ///     hit on a different street (e.g. "Quảng Khánh" for "Ngọc Khánh") can never become an anchor.
+    ///  3. Business search anchored to the validated alley/road coordinate.
+    ///  4. Validated anchor (approximate), unanchored business match in the same city, or link coordinates.
     private func place(for parsed: ParsedMapLink) async -> (place: OpenMapServices.Place, approximate: Bool)? {
         let target = parsed.coordinate
+        let businessName = parsed.businessName
+        let shortName = parsed.shortBusinessName
+        let street = parsed.normalizedAddressStreet
+        let houseNumber = street.flatMap(LinkLookup.houseNumber(in:))
+        let road = parsed.roadName
+        let city = parsed.addressCity
+
         func result(_ hit: OpenMapServices.Place, approximate: Bool? = nil) -> (place: OpenMapServices.Place, approximate: Bool) {
             // The sender's pin is more exact than the hit's street-level point.
             let coordinate = (parsed.isExactPin ? target : nil) ?? hit.coordinate
@@ -227,26 +235,74 @@ final class SearchModel: NSObject, ObservableObject {
                                           coordinate: coordinate),
                     approximate ?? (target != nil && !parsed.isExactPin))
         }
-        // A hit carrying the house number ends the search. One for just the street or alley is
-        // kept as a last resort, so a later query (the business name) can still find the exact place.
-        var streetOnly: OpenMapServices.Place?
-        for text in parsed.lookupQueries {
-            let number = LinkLookup.houseNumber(in: text)
-            if target == nil, number == nil, let anchor = streetOnly {
-                // Anchor the business-name search to the street we already found, so a chain
-                // like "Highlands Coffee" resolves to the branch on that street rather than
-                // a different branch near the user.
-                let hits = await lookupPlaces(text, biasCenter: anchor.coordinate, biasRadius: 2_000)
-                if let hit = LinkLookup.pick(from: hits, near: anchor.coordinate, tolerance: 1_500) {
-                    return result(hit, approximate: false)
-                }
-                continue
+
+        // 1. Apple Maps business search first.
+        var businessHits: [OpenMapServices.Place] = []
+        if let businessName {
+            let fullHits = await searchAppleBusiness(businessName, road: road, biasCenter: target)
+            businessHits = Self.mergeUnique(businessHits, with: fullHits)
+            if let hit = Self.pickBusiness(from: fullHits, name: businessName, target: target,
+                                           houseNumber: houseNumber, road: road) {
+                return result(hit, approximate: target != nil && !parsed.isExactPin)
             }
-            let hits = await lookupPlaces(text, city: number != nil ? parsed.addressCity : nil, biasCenter: target)
-            if let hit = LinkLookup.pick(from: hits, near: target, houseNumber: number) { return result(hit) }
-            if number != nil, streetOnly == nil { streetOnly = LinkLookup.pick(from: hits, near: target) }
+            if let shortName {
+                let shortHits = await searchAppleBusiness(shortName, road: road, biasCenter: target)
+                businessHits = Self.mergeUnique(businessHits, with: shortHits)
+                if let hit = Self.pickBusiness(from: shortHits, name: shortName, target: target,
+                                               houseNumber: houseNumber, road: road) {
+                    return result(hit, approximate: target != nil && !parsed.isExactPin)
+                }
+            }
         }
-        if let hit = streetOnly { return result(hit, approximate: !parsed.isExactPin) }
+
+        // 2. Address lookup with road verification.
+        var validatedAnchor: OpenMapServices.Place?
+        if let street {
+            let hits = await lookupPlaces(street, city: city, biasCenter: target)
+            if let hit = LinkLookup.pick(from: hits, near: target, houseNumber: houseNumber, road: road) {
+                return result(hit)
+            }
+            validatedAnchor = LinkLookup.pick(from: hits, near: target, road: road)
+            if validatedAnchor == nil, let alley = parsed.alleyQuery {
+                let alleyHits = await lookupPlaces(alley, city: city, biasCenter: target, includeAddressServices: true)
+                validatedAnchor = LinkLookup.pick(from: alleyHits, near: target, road: road)
+            }
+            if validatedAnchor == nil, let road {
+                let roadQuery = city.map { "\(road), \($0)" } ?? road
+                let roadHits = await lookupPlaces(roadQuery, city: city, biasCenter: target, includeAddressServices: true)
+                validatedAnchor = LinkLookup.pick(from: roadHits, near: target, road: road)
+            }
+        }
+
+        func matchesAnyName(_ place: OpenMapServices.Place) -> Bool {
+            if let businessName, LinkLookup.matchesBusinessName(businessName, in: place) { return true }
+            if let shortName, LinkLookup.matchesBusinessName(shortName, in: place) { return true }
+            return false
+        }
+
+        // 3. Anchor business search to the validated alley/road coordinate.
+        if target == nil, let businessName, let anchor = validatedAnchor {
+            let named = businessHits.filter(matchesAnyName)
+            if let hit = LinkLookup.pick(from: named, near: anchor.coordinate, tolerance: 1_500) {
+                return result(hit, approximate: false)
+            }
+            let anchoredHits = await searchAppleBusiness(shortName ?? businessName, road: nil,
+                                                         biasCenter: anchor.coordinate, biasRadius: 2_000)
+            let anchoredNamed = anchoredHits.filter(matchesAnyName)
+            if let hit = LinkLookup.pick(from: anchoredNamed, near: anchor.coordinate, tolerance: 1_500) {
+                return result(hit, approximate: false)
+            }
+        }
+
+        // 4. Fallbacks.
+        if let hit = validatedAnchor { return result(hit, approximate: !parsed.isExactPin) }
+        if target == nil, businessName != nil {
+            let named = businessHits.filter(matchesAnyName)
+            if let candidate = named.first,
+               road == nil || city.map({ LinkLookup.matchesRoad($0, in: candidate) }) == true {
+                return result(candidate, approximate: road != nil)
+            }
+        }
         guard let coord = target else { return nil }
 
         let label = parsed.displayName
@@ -260,12 +316,59 @@ final class SearchModel: NSObject, ObservableObject {
         return (OpenMapServices.Place(name: name, detail: detail, coordinate: coord), !parsed.isExactPin)
     }
 
+    private func searchAppleBusiness(_ name: String, road: String?,
+                                     biasCenter: Coordinate? = nil,
+                                     biasRadius: CLLocationDistance = biasMeters) async -> [OpenMapServices.Place] {
+        let searchRegion: MKCoordinateRegion? = if let biasCenter {
+            MKCoordinateRegion(center: CLLocationCoordinate2D(latitude: biasCenter.lat, longitude: biasCenter.lon),
+                               latitudinalMeters: biasRadius, longitudinalMeters: biasRadius)
+        } else {
+            near.map { region(around: $0) }
+        }
+        func makeRequest(_ query: String) -> MKLocalSearch.Request {
+            let request = MKLocalSearch.Request()
+            request.naturalLanguageQuery = query
+            request.resultTypes = [.pointOfInterest, .address]
+            if let searchRegion { request.region = searchRegion }
+            return request
+        }
+        if let road {
+            async let withRoad = Self.appleSearch(makeRequest("\(name) \(road)"))
+            async let bare = Self.appleSearch(makeRequest(name))
+            let (roadResult, bareResult) = await (withRoad, bare)
+            let roadPlaces = (try? roadResult.get()) ?? []
+            let barePlaces = (try? bareResult.get()) ?? []
+            return Self.mergeUnique(roadPlaces, with: barePlaces)
+        }
+        return (try? await Self.appleSearch(makeRequest(name)).get()) ?? []
+    }
+
+    private static func pickBusiness(from hits: [OpenMapServices.Place], name: String,
+                                     target: Coordinate?, houseNumber: String?,
+                                     road: String?) -> OpenMapServices.Place? {
+        let named = hits.filter { LinkLookup.matchesBusinessName(name, in: $0) }
+        if let target {
+            return LinkLookup.pick(from: named, near: target)
+        }
+        if let houseNumber, let hit = LinkLookup.pick(from: named, near: nil, houseNumber: houseNumber, road: road) {
+            return hit
+        }
+        if let road, let hit = LinkLookup.pick(from: named, near: nil, road: road) {
+            return hit
+        }
+        if road == nil {
+            return named.first ?? hits.first
+        }
+        return nil
+    }
+
     /// Apple Maps, Apple forward geocoder, and Photon hits for `text`.
-    /// For house-number addresses, Apple's geocoder (which interpolates street numbers) and Photon
-    /// run alongside MKLocalSearch.
+    /// For house-number addresses (or when `includeAddressServices` is true), Apple's geocoder
+    /// (which interpolates street numbers) and Photon run alongside MKLocalSearch.
     private func lookupPlaces(_ text: String, city: String? = nil,
                               biasCenter: Coordinate? = nil,
-                              biasRadius: CLLocationDistance = biasMeters) async -> [OpenMapServices.Place] {
+                              biasRadius: CLLocationDistance = biasMeters,
+                              includeAddressServices: Bool = false) async -> [OpenMapServices.Place] {
         let searchRegion: MKCoordinateRegion? = if let biasCenter {
             MKCoordinateRegion(center: CLLocationCoordinate2D(latitude: biasCenter.lat, longitude: biasCenter.lon),
                                latitudinalMeters: biasRadius, longitudinalMeters: biasRadius)
@@ -277,7 +380,7 @@ final class SearchModel: NSObject, ObservableObject {
         request.resultTypes = [.address, .pointOfInterest]
         if let searchRegion { request.region = searchRegion }
         let bias = biasCenter ?? near.map { Coordinate($0.coordinate) }
-        let withAddress = Self.startsWithHouseNumber(text)
+        let withAddress = includeAddressServices || Self.startsWithHouseNumber(text)
         let geocodeQuery = city.map { "\(text), \($0)" } ?? text
         async let apple = Self.appleSearch(request)
         async let photon = withAddress ? Self.photonSearch(text, near: bias) : .success([])

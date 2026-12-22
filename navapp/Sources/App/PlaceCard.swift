@@ -43,8 +43,8 @@ struct PlaceCard: View {
                 TransportPicker(costing: $costing)
             }
         }
-        .contentMargins(.top, 8, for: .scrollContent)
-        .listSectionSpacing(14)
+        .contentMargins(.top, 6, for: .scrollContent)
+        .listSectionSpacing(16)
         .toolbar(.hidden, for: .navigationBar)
         .topBar { headerBar }
     }
@@ -69,6 +69,7 @@ struct PlaceCard: View {
                         .foregroundStyle(.secondary)
                 }
             }
+            .padding(.top, 1)
             .frame(maxWidth: .infinity, alignment: .leading)
             .accessibilityElement(children: .combine)
             Button("Close", systemImage: "xmark", action: onClose)
@@ -80,8 +81,8 @@ struct PlaceCard: View {
                 .buttonStyle(.plain)
         }
         .padding(.horizontal, 16)
-        .padding(.top, 20)
-        .padding(.bottom, 8)
+        .padding(.top, 28)
+        .padding(.bottom, 10)
     }
 
     /// "Restaurant · 1.2 km"

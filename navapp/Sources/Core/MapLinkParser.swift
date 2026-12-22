@@ -61,6 +61,72 @@ public struct ParsedMapLink: Equatable, Sendable {
         nameAndAddress.address?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
     }
 
+    /// The business name from the link's text, if separate from the address.
+    public var businessName: String? {
+        nameAndAddress.name?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
+    }
+
+    /// Shortened business name before subtitles/branch tags Google adds (e.g.
+    /// `"Memoria Caffè & Bistro"` → `"Memoria Caffè"`, `"Veggie Castle - Buffet Chay"` → `"Veggie Castle"`).
+    public var shortBusinessName: String? {
+        guard let name = businessName else { return nil }
+        let separators = [" - ", " – ", " — ", " | ", " & ", " ("]
+        let earliest = separators.compactMap { name.range(of: $0)?.lowerBound }.min()
+        guard let earliest else { return nil }
+        let prefix = name[..<earliest].trimmingCharacters(in: .whitespacesAndNewlines)
+        guard prefix.count >= 4, prefix != name else { return nil }
+        return prefix
+    }
+
+    /// The normalized street part of the address (e.g. `"47/84 Ngọc Khánh"`).
+    public var normalizedAddressStreet: String? {
+        nameAndAddress.address.map { Self.normalizedStreet(Self.streetPart($0)) }?
+            .trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
+    }
+
+    /// The bare road name without house/alley numbers or generic street prefixes (except when
+    /// dropping `"Phố"` / `"Đường"` would leave a single word like `"Huế"` from `"Phố Huế"`).
+    public var roadName: String? {
+        guard let street = normalizedAddressStreet else { return nil }
+        var remainder: String?
+        if LinkLookup.houseNumber(in: street) != nil {
+            let parts = street.split(separator: " ", maxSplits: 1).map(String.init)
+            if parts.count == 2 { remainder = parts[1] }
+        } else {
+            let ns = street as NSString
+            if let m = Self.alleyOnlyRegex.firstMatch(in: street, range: NSRange(location: 0, length: ns.length)),
+               m.range(at: 3).location != NSNotFound {
+                remainder = ns.substring(with: m.range(at: 3))
+            }
+        }
+        guard var road = remainder?.trimmingCharacters(in: .whitespacesAndNewlines), !road.isEmpty else {
+            return nil
+        }
+        road = road.replacingOccurrences(of: #"^(?:P\.|Đ\.)\s*"#, with: "",
+                                         options: [.regularExpression, .caseInsensitive])
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if let range = road.range(of: #"^(?:phố|đường|pho|duong)\s+"#, options: [.regularExpression, .caseInsensitive]) {
+            let stripped = road[range.upperBound...].trimmingCharacters(in: .whitespacesAndNewlines)
+            if stripped.split(whereSeparator: \.isWhitespace).count >= 2 {
+                road = stripped
+            }
+        }
+        return road.nonEmpty
+    }
+
+    /// Alley-level fallback query for slash house numbers (e.g. `"47/84 Ngọc Khánh"` → `"Ngõ 84 Ngọc Khánh"`).
+    public var alleyQuery: String? {
+        guard let street = normalizedAddressStreet,
+              let number = LinkLookup.houseNumber(in: street),
+              number.contains("/"),
+              let alley = number.split(separator: "/").last else { return nil }
+        let parts = street.split(separator: " ", maxSplits: 1).map(String.init)
+        guard parts.count == 2 else { return nil }
+        let road = parts[1].trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !road.isEmpty else { return nil }
+        return "Ngõ \(alley) \(road)"
+    }
+
     /// The city/province from the full address (e.g. "Hà Nội"), dropping trailing country names
     /// and postal codes, to help Apple's geocoder disambiguate a bare street query.
     public var addressCity: String? {
@@ -195,11 +261,18 @@ public enum LinkLookup {
 
     /// The hit nearest `target` within `tolerance`, or the first hit when there is no target.
     /// With a `houseNumber`, only hits that carry it count: a hit for just the street or alley
-    /// is not this address.
+    /// is not this address. With a `road`, only hits whose name or address carry that road name count.
     public static func pick(from places: [OpenMapServices.Place], near target: Coordinate?,
                             houseNumber: String? = nil,
+                            road: String? = nil,
                             tolerance: Double = toleranceMeters) -> OpenMapServices.Place? {
-        let candidates = houseNumber.map { number in places.filter { carries(number, in: $0) } } ?? places
+        var candidates = places
+        if let houseNumber {
+            candidates = candidates.filter { carries(houseNumber, in: $0) }
+        }
+        if let road {
+            candidates = candidates.filter { matchesRoad(road, in: $0) }
+        }
         guard let target else { return candidates.first }
         return candidates
             .map { ($0, $0.coordinate.distance(to: target)) }
@@ -217,6 +290,61 @@ public enum LinkLookup {
     private static let numberRegex = try! NSRegularExpression(
         pattern: #"^(\d+[\p{L}]?(?:/\d+[\p{L}]?)*)\s+\S"#
     )
+
+    /// Lowercase, fold Vietnamese `đ` → `d` (which `.diacriticInsensitive` does not), and strip diacritics.
+    private static func folded(_ text: String) -> String {
+        text.lowercased()
+            .replacingOccurrences(of: "đ", with: "d")
+            .folding(options: .diacriticInsensitive, locale: nil)
+    }
+
+    /// Unique ASCII-alphanumeric tokens from `folded(text)` in original order.
+    private static func foldedTokens(_ text: String) -> [String] {
+        let f = folded(text)
+        var result: [String] = []
+        var seen: Set<String> = []
+        let parts = f.unicodeScalars.split { scalar in
+            !((scalar >= "a" && scalar <= "z") || (scalar >= "0" && scalar <= "9"))
+        }
+        for part in parts {
+            let token = String(String.UnicodeScalarView(part))
+            if !token.isEmpty, seen.insert(token).inserted {
+                result.append(token)
+            }
+        }
+        return result
+    }
+
+    /// Whether `place`'s name or detail mentions `road` as a whole phrase (diacritic- and `đ`-insensitive).
+    public static func matchesRoad(_ road: String, in place: OpenMapServices.Place) -> Bool {
+        let needle = folded(road)
+            .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespaces)
+        guard !needle.isEmpty else { return false }
+        let haystack = folded(place.name + " " + place.detail)
+            .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+        let pattern = "(?<![a-z0-9])" + NSRegularExpression.escapedPattern(for: needle) + "(?![a-z0-9])"
+        return haystack.range(of: pattern, options: .regularExpression) != nil
+    }
+
+    private static let genericBusinessWords: Set<String> = [
+        "cafe", "caffe", "coffee", "tea", "bistro", "bar", "pub", "shop", "store",
+        "restaurant", "kitchen", "bakery", "hotel", "spa", "salon", "clinic", "studio",
+        "quan", "tiem", "nha", "hang", "pho", "bun", "com", "tra", "ca", "phe", "the",
+        "and", "va", "co", "so", "cs", "cs1", "cs2", "cs3", "chi", "nhanh",
+    ]
+
+    /// Whether `place.name` matches the distinctive tokens of `businessName`.
+    public static func matchesBusinessName(_ businessName: String, in place: OpenMapServices.Place) -> Bool {
+        let queryTokens = foldedTokens(businessName)
+        guard !queryTokens.isEmpty else { return false }
+        let hitTokens = Set(foldedTokens(place.name))
+        let distinctive = queryTokens.filter { !genericBusinessWords.contains($0) }
+        let required = distinctive.isEmpty ? queryTokens : distinctive
+        let matched = required.filter { hitTokens.contains($0) }.count
+        let needed = required.count <= 2 ? required.count : max(2, (required.count + 1) / 2)
+        return matched >= needed
+    }
 
     /// Whether the hit's name or address contains `number` as a whole, not inside a longer number.
     /// Slash numbers ("27/289") also match alley phrasing ("27 Ngõ 289", "27 Ng. 289", "27 Hẻm 289").

@@ -138,13 +138,13 @@ struct ContentView: View {
         }
         .onChange(of: search.selectedFeature) { _, feature in
             search.show(feature)
-            if feature != nil, detent == .large { detent = .medium }
+            if feature != nil, detent == .large { detent = ContentView.collapsed }
         }
         .onChange(of: search.card?.id) { _, _ in
             if let card = search.card, !card.isFromMapFeature {
                 camera = .region(MKCoordinateRegion(center: card.coordinate,
                                                     latitudinalMeters: 800, longitudinalMeters: 800))
-                detent = .medium
+                detent = ContentView.collapsed
             }
         }
         .onReceive(nav.$location) { search.near = $0 }
