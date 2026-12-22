@@ -180,9 +180,13 @@ public struct ParsedMapLink: Equatable, Sendable {
         return alleyOnlyRegex.firstMatch(in: normalized, range: NSRange(location: 0, length: ns.length)) != nil
     }
 
-    /// A digit (house number) or several comma-separated parts.
+    /// Starts with a house number or alley, has a comma-separated address segment, or has 3+ comma-separated parts.
     static func looksLikeAddress(_ text: String) -> Bool {
-        text.contains(where: \.isNumber) || text.filter { $0 == "," }.count >= 2
+        let parts = text.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+        guard let first = parts.first else { return false }
+        if parts.count >= 3 { return true }
+        if startsWithAddress(first) { return true }
+        return parts.count >= 2 && startsWithAddress(parts[1])
     }
 
     private static let alleyRegex = try! NSRegularExpression(

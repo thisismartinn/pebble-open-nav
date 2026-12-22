@@ -521,6 +521,11 @@ if alphaCheck {
           "shortBusinessName keeps 7-Eleven intact")
     check(MapLinkParser.parse("AT & T\nhttps://maps.app.goo.gl/a")?.shortBusinessName == nil,
           "shortBusinessName does not shorten AT & T (< 4 chars before ' & ')")
+    let numberedLineBiz = MapLinkParser.parse("Bún đậu Tuấn Trọc (Cơ sở 2)\n15 P. Ngọc Khánh, Hà Nội\nhttps://maps.app.goo.gl/bd")
+    check(numberedLineBiz?.businessName == "Bún đậu Tuấn Trọc (Cơ sở 2)"
+          && numberedLineBiz?.shortBusinessName == "Bún đậu Tuấn Trọc"
+          && numberedLineBiz?.roadName == "Ngọc Khánh",
+          "Business name with digit does not swallow following address line (got \(String(describing: numberedLineBiz?.businessName)) / \(String(describing: numberedLineBiz?.roadName)))")
 
     let gmQLabel = MapLinkParser.parse("https://maps.google.com/?q=21.0285,105.8542(Ho+Hoan+Kiem)")
     check(near(gmQLabel?.coordinate, 21.0285, 105.8542) && gmQLabel?.isExactPin == true && gmQLabel?.label == "Ho Hoan Kiem",
