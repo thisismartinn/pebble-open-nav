@@ -6,7 +6,7 @@ import WebKit
 /// redirect URL and Apple Maps / OSM could not find an exact pin.
 ///
 /// Optimized for minimal mobile data, battery, and GPU load:
-/// - Skips automatically in Low Power Mode and blocks Low Data Mode (`allowsConstrainedNetworkAccess = false`).
+/// - Runs in Low Power Mode as well, while still respecting Low Data Mode (`allowsConstrainedNetworkAccess = false`).
 /// - Uses a pre-compiled native `WKContentRuleList` to block images, stylesheets, fonts, media, map tiles,
 ///   telemetry, and non-essential Google UI/account chrome scripts.
 /// - Uses a tiny `64×64` non-persistent off-screen webview that tears down the millisecond a coordinate appears.
@@ -46,7 +46,7 @@ final class WebMapResolver: NSObject, WKNavigationDelegate {
     """
 
     /// Push-based hook injected at document start: reports SPA URL updates and exact `!3d!4d` pins
-    /// seen inside Google Maps XHR/`fetch` responses immediately.
+    /// seen inside Google Maps XHR/`fetch` responses immediately (skipping `(0, 0)` and dummy US center).
     private static let urlHookScript = """
     (function() {
       function send(u) {
@@ -56,12 +56,25 @@ final class WebMapResolver: NSObject, WKNavigationDelegate {
           }
         } catch (e) {}
       }
-      var pinRe = /!3d(-?\\d+\\.\\d+)!4d(-?\\d+\\.\\d+)/;
+      var pinRe = /!3d(-?\\d+\\.\\d+)!4d(-?\\d+\\.\\d+)/g;
+      function isPlaceEndpoint(u) {
+        if (!u) return false;
+        if (u.indexOf("log204") !== -1 || u.indexOf("gen_204") !== -1 || u.indexOf("/maps/vt") !== -1) return false;
+        return u.indexOf("/maps/") !== -1 || u.indexOf("/search") !== -1;
+      }
       function scanBody(text) {
         try {
           if (!text || text.length > 524288) return;
-          var m = pinRe.exec(text);
-          if (m) send("!3d" + m[1] + "!4d" + m[2]);
+          pinRe.lastIndex = 0;
+          var m, last = null;
+          while ((m = pinRe.exec(text)) !== null) {
+            var lat = parseFloat(m[1]), lon = parseFloat(m[2]);
+            if (!isFinite(lat) || !isFinite(lon)) continue;
+            if (Math.abs(lat) < 0.001 && Math.abs(lon) < 0.001) continue;
+            if (Math.abs(lat - 37.0625) < 0.01 && Math.abs(lon - -95.677068) < 0.01) continue;
+            last = "!3d" + m[1] + "!4d" + m[2];
+          }
+          if (last) send(last);
         } catch (e) {}
       }
       var origReplace = history.replaceState;
@@ -86,7 +99,7 @@ final class WebMapResolver: NSObject, WKNavigationDelegate {
           return origOpen.apply(this, arguments);
         };
         XMLHttpRequest.prototype.send = function() {
-          if (this._pebbleUrl && (this._pebbleUrl.indexOf("/maps/") !== -1 || this._pebbleUrl.indexOf("/search") !== -1)) {
+          if (isPlaceEndpoint(this._pebbleUrl)) {
             this.addEventListener("load", function() {
               try {
                 if (typeof this.responseText === "string") scanBody(this.responseText);
@@ -102,7 +115,7 @@ final class WebMapResolver: NSObject, WKNavigationDelegate {
           window.fetch = function(input) {
             var url = typeof input === "string" ? input : (input && input.url ? input.url : "");
             var p = origFetch.apply(this, arguments);
-            if (url && (url.indexOf("/maps/") !== -1 || url.indexOf("/search") !== -1)) {
+            if (isPlaceEndpoint(url)) {
               p.then(function(res) {
                 try { res.clone().text().then(scanBody).catch(function(){}); } catch (e) {}
               }).catch(function(){});
@@ -132,6 +145,8 @@ final class WebMapResolver: NSObject, WKNavigationDelegate {
     private var urlObservation: NSKeyValueObservation?
     private var pollTask: Task<Void, Never>?
     private var continuation: CheckedContinuation<Coordinate?, Never>?
+    private var expectedCenter: Coordinate?
+    private var maxDistanceMeters: Double = 150_000
     private var finished = false
 
     /// Pre-compiles the WebKit content-blocker rule list in the background at app launch so
@@ -144,12 +159,22 @@ final class WebMapResolver: NSObject, WKNavigationDelegate {
         }
     }
 
-    static func resolveCoordinate(for url: URL, timeoutSeconds: Double = 5.0) async -> Coordinate? {
-        guard !ProcessInfo.processInfo.isLowPowerModeEnabled else { return nil }
+    static func resolveCoordinate(
+        for url: URL,
+        near expectedCenter: Coordinate? = nil,
+        maxDistanceMeters: Double = 150_000,
+        timeoutSeconds: Double = 5.0
+    ) async -> Coordinate? {
         let ruleList = await loadRuleList()
         let resolver = WebMapResolver()
         return await withTaskCancellationHandler {
-            await resolver.run(url: url, ruleList: ruleList, timeoutSeconds: timeoutSeconds)
+            await resolver.run(
+                url: url,
+                ruleList: ruleList,
+                expectedCenter: expectedCenter,
+                maxDistanceMeters: maxDistanceMeters,
+                timeoutSeconds: timeoutSeconds
+            )
         } onCancel: {
             Task { @MainActor in
                 resolver.finish(nil)
@@ -172,9 +197,17 @@ final class WebMapResolver: NSObject, WKNavigationDelegate {
         return list
     }
 
-    private func run(url: URL, ruleList: WKContentRuleList?, timeoutSeconds: Double) async -> Coordinate? {
+    private func run(
+        url: URL,
+        ruleList: WKContentRuleList?,
+        expectedCenter: Coordinate?,
+        maxDistanceMeters: Double,
+        timeoutSeconds: Double
+    ) async -> Coordinate? {
         await withCheckedContinuation { cont in
             self.continuation = cont
+            self.expectedCenter = expectedCenter
+            self.maxDistanceMeters = maxDistanceMeters
 
             let controller = WKUserContentController()
             if let ruleList {
@@ -238,9 +271,11 @@ final class WebMapResolver: NSObject, WKNavigationDelegate {
 
     fileprivate func inspect(_ text: String) {
         guard !finished else { return }
-        if let coord = MapLinkParser.extractZoomedCoordinate(fromWebText: text) {
-            finish(coord)
+        guard let coord = MapLinkParser.extractZoomedCoordinate(fromWebText: text) else { return }
+        if let expectedCenter, coord.distance(to: expectedCenter) > maxDistanceMeters {
+            return
         }
+        finish(coord)
     }
 
     private func finish(_ coordinate: Coordinate?) {
@@ -318,7 +353,12 @@ private final class WeakScriptMessageHandler: NSObject, WKScriptMessageHandler {
 @MainActor
 enum WebMapResolver {
     static func prewarm() {}
-    static func resolveCoordinate(for url: URL, timeoutSeconds: Double = 5.0) async -> Coordinate? {
+    static func resolveCoordinate(
+        for url: URL,
+        near expectedCenter: Coordinate? = nil,
+        maxDistanceMeters: Double = 150_000,
+        timeoutSeconds: Double = 5.0
+    ) async -> Coordinate? {
         nil
     }
 }

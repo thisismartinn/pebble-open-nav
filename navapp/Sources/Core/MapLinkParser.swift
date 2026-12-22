@@ -88,10 +88,62 @@ public struct ParsedMapLink: Equatable, Sendable {
         return stripped
     }
 
-    /// The normalized street part of the address (e.g. `"47/84 Ngọc Khánh"`).
+    /// True for apartment/collective housing block or floor codes (`"C4"`, `"A6"`, `"CT1"`,
+    /// `"HH2B"`, `"S2.05"`, `"Nhà C4"`, `"Tòa S2.05"`, `"Tầng 2"`, `"Block B"`), excluding
+    /// Vietnamese highway codes (`QL1A`, `TL10`, `ĐT743`).
+    private static func isBlockOrUnitCode(_ text: String) -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        if trimmed.range(
+            of: #"^(?:nhà|nha|tòa|toa|tòa\s+nhà|toa\s+nha|block|tầng|tang|lô|lo|phòng|phong|kiot|ki-ốt|ki\s+ốt)\s+[a-z0-9.\-]+$"#,
+            options: [.regularExpression, .caseInsensitive]
+        ) != nil {
+            return true
+        }
+        if trimmed.range(
+            of: #"^(?!(?:ql|tl|dt|đt)\d)[a-z]{1,3}\d+(?:[.\-]?[a-z0-9]+)?$"#,
+            options: [.regularExpression, .caseInsensitive]
+        ) != nil {
+            return true
+        }
+        return false
+    }
+
+    /// True when a normalized street segment only names an apartment/unit/block (`"107 C4"`,
+    /// `"P107 C4"`, `"107 Nhà C4"`, `"Tầng 2"`) with no actual road name.
+    private static func isUnitOrBlockOnly(_ normalized: String) -> Bool {
+        let trimmed = normalized.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        if isBlockOrUnitCode(trimmed) { return true }
+        if LinkLookup.houseNumber(in: trimmed) != nil {
+            let parts = trimmed.split(separator: " ", maxSplits: 1).map(String.init)
+            if parts.count == 2, isBlockOrUnitCode(parts[1]) {
+                return true
+            }
+        }
+        let tokens = trimmed.split(whereSeparator: \.isWhitespace).map(String.init)
+        if tokens.count == 2, isBlockOrUnitCode(tokens[0]), isBlockOrUnitCode(tokens[1]) {
+            return true
+        }
+        return false
+    }
+
+    /// The normalized street part of the address (e.g. `"47/84 Ngọc Khánh"`), skipping
+    /// unit/block-only prefixes like `"107 C4"` or `"Tầng 2"` when a complex or street follows.
     public var normalizedAddressStreet: String? {
-        nameAndAddress.address.map { Self.normalizedStreet(Self.streetPart($0)) }?
-            .trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
+        guard let address = nameAndAddress.address else { return nil }
+        let first = Self.normalizedStreet(Self.streetPart(address))
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !first.isEmpty else { return nil }
+        if Self.isUnitOrBlockOnly(first) {
+            let parts = trimmedAddressParts
+            // When a housing complex / street follows the unit+block before ward & city
+            // (e.g. "107 C4, Khu tập thể Bắc Thành Công, Giảng Võ, Hà Nội"), use that part.
+            guard parts.count >= 4 else { return nil }
+            let next = Self.normalizedStreet(parts[1]).trimmingCharacters(in: .whitespacesAndNewlines)
+            return next.isEmpty || Self.isUnitOrBlockOnly(next) ? nil : next
+        }
+        return first
     }
 
     /// The bare road name without house/alley numbers or generic street prefixes (except when
@@ -133,6 +185,7 @@ public struct ParsedMapLink: Equatable, Sendable {
                 road = stripped
             }
         }
+        if Self.isBlockOrUnitCode(road) { return nil }
         return road.nonEmpty
     }
 
@@ -211,10 +264,9 @@ public struct ParsedMapLink: Equatable, Sendable {
     /// from the address, then the business name. Never the whole shared text, which
     /// those services match badly: "Phở Thìn, 13 P. Lò Đúc, Phạm Đình Hổ, Hai Bà Trưng, Hà Nội".
     public var lookupQueries: [String] {
-        let (name, address) = nameAndAddress
+        let (name, _) = nameAndAddress
         var queries: [String] = []
-        let street = address.map(Self.streetPart)
-        for candidate in [street.map(Self.normalizedStreet), name] {
+        for candidate in [normalizedAddressStreet, name] {
             guard let c = candidate?.trimmingCharacters(in: .whitespacesAndNewlines), !c.isEmpty,
                   !queries.contains(where: { $0.caseInsensitiveCompare(c) == .orderedSame }) else { continue }
             queries.append(c)
@@ -770,7 +822,8 @@ public enum MapLinkParser {
         for key in coordKeys {
             guard let rawVal = queryValue(key, in: items) else { continue }
             if let parsed = parseEmbeddedCoordinate(rawVal) {
-                if coordinate == nil {
+                if coordinate == nil,
+                   !isPlaceholderCoordinate(lat: parsed.coordinate.lat, lon: parsed.coordinate.lon) {
                     coordinate = parsed.coordinate
                     isExactPin = true
                 }
@@ -785,7 +838,8 @@ public enum MapLinkParser {
         if coordinate == nil, isOSM,
            let latStr = queryValue("mlat", in: items), let lonStr = queryValue("mlon", in: items),
            let lat = Double(latStr), let lon = Double(lonStr),
-           isValidCoordinate(lat: lat, lon: lon) {
+           isValidCoordinate(lat: lat, lon: lon),
+           !isPlaceholderCoordinate(lat: lat, lon: lon) {
             coordinate = Coordinate(lat: lat, lon: lon)
             isExactPin = true
         }
@@ -842,8 +896,8 @@ public enum MapLinkParser {
             }
         }
 
-        // geo:0,0?q=Place is a common Android/OSM convention meaning "search q, not Null Island".
-        if let c = coordinate, abs(c.lat) < 1e-6, abs(c.lon) < 1e-6, label != nil {
+        // Never return Null Island / placeholder coordinates (e.g. `geo:0,0?q=Place` means "search q").
+        if let c = coordinate, isPlaceholderCoordinate(lat: c.lat, lon: c.lon) {
             coordinate = nil
         }
 
@@ -869,7 +923,8 @@ public enum MapLinkParser {
             let candidate = ns.substring(with: match.range)
             if let url = URL(string: candidate),
                let parsed = parseURL(url, fallbackLabel: fallbackLabel, depth: 0),
-               parsed.coordinate != nil {
+               let coord = parsed.coordinate,
+               !isPlaceholderCoordinate(lat: coord.lat, lon: coord.lon) {
                 return parsed
             }
         }
@@ -897,7 +952,7 @@ public enum MapLinkParser {
             let lonStr = ns.substring(with: match.range(at: 2))
             guard let lat = Double(latStr), let lon = Double(lonStr),
                   isValidCoordinate(lat: lat, lon: lon) else { continue }
-            if abs(lat - 37.0625) < 0.01 && abs(lon - -95.677068) < 0.01 { continue }
+            if isPlaceholderCoordinate(lat: lat, lon: lon) { continue }
             let tailStart = match.range.location + match.range.length
             let tailLen = min(120, ns.length - tailStart)
             if tailLen > 0,
@@ -919,7 +974,7 @@ public enum MapLinkParser {
     /// Extracts a place-level coordinate from a live Google Maps web URL or DOM snippet
     /// (used by the hidden `WKWebView` fallback). Prefers exact `!3d!4d` pins, then zoomed-in
     /// `@lat,lon,<zoom>z` (`zoom >= 13`) or zoomed-in `staticmap` centers, ignoring default
-    /// world/country viewports and Google's dummy US center.
+    /// world/country viewports and placeholder coordinates (`(0, 0)`, dummy US center).
     public static func extractZoomedCoordinate(fromWebText text: String) -> Coordinate? {
         let normalized = text
             .replacingOccurrences(of: #"\/"#, with: "/")
@@ -939,7 +994,7 @@ public enum MapLinkParser {
                   let zoom = Double(ns.substring(with: match.range(at: 3))),
                   zoom >= 13,
                   isValidCoordinate(lat: lat, lon: lon) else { continue }
-            if abs(lat - 37.0625) < 0.01 && abs(lon - -95.677068) < 0.01 { continue }
+            if isPlaceholderCoordinate(lat: lat, lon: lon) { continue }
             return Coordinate(lat: lat, lon: lon)
         }
         return staticMapCoordinate(in: normalized)
@@ -1094,7 +1149,8 @@ public enum MapLinkParser {
         // Require at least one decimal point so house numbers ("54 123") aren't treated as coordinates.
         guard latStr.contains(".") || lonStr.contains(".") else { return nil }
         guard let lat = Double(latStr), let lon = Double(lonStr),
-              isValidCoordinate(lat: lat, lon: lon) else { return nil }
+              isValidCoordinate(lat: lat, lon: lon),
+              !isPlaceholderCoordinate(lat: lat, lon: lon) else { return nil }
         return Coordinate(lat: lat, lon: lon)
     }
 
@@ -1130,7 +1186,9 @@ public enum MapLinkParser {
             guard match.numberOfRanges >= 3 else { continue }
             let latStr = ns.substring(with: match.range(at: 1))
             let lonStr = ns.substring(with: match.range(at: 2))
-            if let lat = Double(latStr), let lon = Double(lonStr), isValidCoordinate(lat: lat, lon: lon) {
+            if let lat = Double(latStr), let lon = Double(lonStr),
+               isValidCoordinate(lat: lat, lon: lon),
+               !isPlaceholderCoordinate(lat: lat, lon: lon) {
                 return Coordinate(lat: lat, lon: lon)
             }
         }
@@ -1144,11 +1202,21 @@ public enum MapLinkParser {
             guard match.numberOfRanges >= 3 else { continue }
             let latStr = ns.substring(with: match.range(at: 1))
             let lonStr = ns.substring(with: match.range(at: 2))
-            if let lat = Double(latStr), let lon = Double(lonStr), isValidCoordinate(lat: lat, lon: lon) {
+            if let lat = Double(latStr), let lon = Double(lonStr),
+               isValidCoordinate(lat: lat, lon: lon),
+               !isPlaceholderCoordinate(lat: lat, lon: lon) {
                 found = Coordinate(lat: lat, lon: lon)
             }
         }
         return found
+    }
+
+    /// True for placeholder coordinates that never represent a real shared destination:
+    /// Null Island `(0, 0)` (emitted by uninitialized JS / protobufs) and Google's dummy US center.
+    public static func isPlaceholderCoordinate(lat: Double, lon: Double) -> Bool {
+        if abs(lat) < 0.001 && abs(lon) < 0.001 { return true }
+        if abs(lat - 37.0625) < 0.01 && abs(lon - -95.677068) < 0.01 { return true }
+        return false
     }
 
     private static func isValidCoordinate(lat: Double, lon: Double) -> Bool {

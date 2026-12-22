@@ -639,6 +639,37 @@ if alphaCheck {
     check(MapLinkParser.extractZoomedCoordinate(fromWebText: "https://www.google.com/maps/@37.0625,-95.677068,17z") == nil,
           "extractZoomedCoordinate ignores dummy US-center coordinate")
 
+    let miChan = MapLinkParser.parse("https://maps.google.com?q=M%C3%AC+Ch%E1%BA%A1n,+107+C4,+Khu+t%E1%BA%ADp+th%E1%BB%83+B%E1%BA%AFc+Th%C3%A0nh+C%C3%B4ng,+Gi%E1%BA%A3ng+V%C3%B5,+H%C3%A0+N%E1%BB%99i+10000&ftid=0x3135ab0052cfe7bb:0xf593058ae722dadd&entry=gps")
+    check(miChan?.businessName == "Mì Chạn"
+          && miChan?.displayAddress == "107 C4, Khu tập thể Bắc Thành Công, Giảng Võ, Hà Nội 10000"
+          && miChan?.normalizedAddressStreet == "Khu tập thể Bắc Thành Công"
+          && miChan?.roadName == nil
+          && miChan?.addressWard == "Giảng Võ"
+          && miChan?.addressCity == "Hà Nội",
+          "Mì Chạn skips block code '107 C4' and uses complex name (got \(String(describing: miChan?.businessName)) / \(String(describing: miChan?.normalizedAddressStreet)) / \(String(describing: miChan?.roadName)))")
+
+    let floorPrefix = MapLinkParser.parse("Tầng 2, 15 P. Lý Thường Kiệt, Hoàn Kiếm, Hà Nội\nhttps://maps.app.goo.gl/t2")
+    check(floorPrefix?.normalizedAddressStreet == "15 Lý Thường Kiệt"
+          && floorPrefix?.roadName == "Lý Thường Kiệt",
+          "Floor prefix 'Tầng 2' advances to real street (got \(String(describing: floorPrefix?.normalizedAddressStreet)) / \(String(describing: floorPrefix?.roadName)))")
+
+    let blockOnly = MapLinkParser.parse("Mì Chạn, 107 C4, Giảng Võ, Hà Nội\nhttps://maps.app.goo.gl/c4")
+    check(blockOnly?.normalizedAddressStreet == nil && blockOnly?.roadName == nil,
+          "Block code without housing complex yields nil street/road (got \(String(describing: blockOnly?.normalizedAddressStreet)) / \(String(describing: blockOnly?.roadName)))")
+
+    check(MapLinkParser.extractZoomedCoordinate(fromWebText: "https://www.google.com/maps/@0,0,17z") == nil,
+          "extractZoomedCoordinate rejects Null Island @0,0,17z")
+    check(MapLinkParser.extractZoomedCoordinate(fromWebText: "data=!3d0.0!4d0.0") == nil,
+          "extractZoomedCoordinate rejects Null Island !3d0.0!4d0.0")
+    check(near(MapLinkParser.extractZoomedCoordinate(fromWebText: "data=!3d21.0285!4d105.8542!3d0.0!4d0.0"), 21.0285, 105.8542),
+          "Trailing Null Island does not overwrite real !3d!4d pin")
+    check(MapLinkParser.parse("https://www.google.com/maps/@0.0,0.0,17z") == nil,
+          "parse rejects viewport-only Null Island")
+    check(MapLinkParser.parse("0.0, 0.0") == nil,
+          "parse rejects raw Null Island coordinates")
+    check(MapLinkParser.isPlaceholderCoordinate(lat: 0, lon: 0),
+          "isPlaceholderCoordinate identifies (0, 0)")
+
     let gmQLabel = MapLinkParser.parse("https://maps.google.com/?q=21.0285,105.8542(Ho+Hoan+Kiem)")
     check(near(gmQLabel?.coordinate, 21.0285, 105.8542) && gmQLabel?.isExactPin == true && gmQLabel?.label == "Ho Hoan Kiem",
           "Google ?q=lat,lon(Label) extracts exact pin and label")

@@ -42,6 +42,7 @@ final class SearchModel: NSObject, ObservableObject {
     private var addressTask: Task<Void, Never>?
     private var reverseTask: Task<Void, Never>?
     private var webRefineTask: Task<Void, Never>?
+    private var cityCenters: [String: Coordinate] = [:]
     private var lookup: MKMapItemRequest?
 
     /// Radius of the area results are biased to.
@@ -175,16 +176,26 @@ final class SearchModel: NSObject, ObservableObject {
             return nil
         }
 
+        let cityCenter: Coordinate? = parsed.coordinate == nil
+            ? await resolveCityCenter(for: parsed.addressCity)
+            : nil
+
+        let isPlausibleWebCoord: (Coordinate) -> Bool = { coord in
+            guard !MapLinkParser.isPlaceholderCoordinate(lat: coord.lat, lon: coord.lon) else { return false }
+            if let cityCenter, coord.distance(to: cityCenter) > 150_000 { return false }
+            return true
+        }
+
         // Start WebMapResolver in parallel with Steps 2–3 if Step 1 misses and the link had no coordinates.
         let webURL = parsed.coordinate == nil ? (parsed.resolvedURL ?? parsed.shortURL) : nil
         var webTask: Task<Coordinate?, Never>?
         func startWebFallbackIfNeeded() {
             if let webURL, webTask == nil {
-                webTask = Task { await WebMapResolver.resolveCoordinate(for: webURL) }
+                webTask = Task { await WebMapResolver.resolveCoordinate(for: webURL, near: cityCenter) }
             }
         }
 
-        var found = await place(for: parsed, onStep1Miss: startWebFallbackIfNeeded)
+        var found = await place(for: parsed, cityCenter: cityCenter, onStep1Miss: startWebFallbackIfNeeded)
 
         if let existing = found, !existing.approximate {
             // Exact hit from Apple Maps / OSM: cancel any speculative WebView work immediately.
@@ -196,7 +207,7 @@ final class SearchModel: NSObject, ObservableObject {
         let needsSyncWebWait = (found == nil) || (found?.approximate == true && onAutoStart != nil)
         if needsSyncWebWait {
             startWebFallbackIfNeeded()
-            if let webCoord = await webTask?.value {
+            if let webCoord = await webTask?.value, isPlausibleWebCoord(webCoord) {
                 found = await Self.webResolvedPlace(coord: webCoord, parsed: parsed, fallback: found?.place)
             }
             webTask = nil
@@ -258,7 +269,7 @@ final class SearchModel: NSObject, ObservableObject {
                 } onCancel: {
                     pendingWeb.cancel()
                 }
-                guard let webCoord, !Task.isCancelled else { return }
+                guard let webCoord, isPlausibleWebCoord(webCoord), !Task.isCancelled else { return }
                 let refined = await Self.webResolvedPlace(coord: webCoord, parsed: parsed, fallback: basePlace)
                 guard let self, !Task.isCancelled, self.card?.id == refiningCardID else { return }
                 self.card = PlaceDetails(
@@ -274,6 +285,24 @@ final class SearchModel: NSObject, ObservableObject {
         }
 
         return details.place
+    }
+
+    private func resolveCityCenter(for city: String?) async -> Coordinate? {
+        guard let raw = city?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+            return nil
+        }
+        let key = raw.lowercased()
+        if let cached = cityCenters[key] { return cached }
+        let searchRegion = near.map { region(around: $0) }
+        let bias = near.map { Coordinate($0.coordinate) }
+        let hits = await Self.appleGeocode(raw, region: searchRegion, bias: bias)
+        if let coord = hits.first(where: {
+            !MapLinkParser.isPlaceholderCoordinate(lat: $0.coordinate.lat, lon: $0.coordinate.lon)
+        })?.coordinate {
+            cityCenters[key] = coord
+            return coord
+        }
+        return nil
     }
 
     private static func webResolvedPlace(
@@ -311,9 +340,11 @@ final class SearchModel: NSObject, ObservableObject {
     ///  4. Validated anchor (approximate), unanchored business match in the same city, or link coordinates.
     private func place(
         for parsed: ParsedMapLink,
+        cityCenter: Coordinate? = nil,
         onStep1Miss: (() -> Void)? = nil
     ) async -> (place: OpenMapServices.Place, approximate: Bool)? {
         let target = parsed.coordinate
+        let searchBias = target ?? cityCenter
         let businessName = parsed.businessName
         let shortName = parsed.shortBusinessName
         let street = parsed.normalizedAddressStreet
@@ -321,6 +352,26 @@ final class SearchModel: NSObject, ObservableObject {
         let road = parsed.roadName
         let ward = parsed.addressWard
         let city = parsed.addressCity
+
+        func isInExpectedRegion(_ place: OpenMapServices.Place) -> Bool {
+            if MapLinkParser.isPlaceholderCoordinate(lat: place.coordinate.lat, lon: place.coordinate.lon) {
+                return false
+            }
+            if target != nil { return true }
+            if let cityCenter {
+                return place.coordinate.distance(to: cityCenter) <= 120_000
+            }
+            if let city {
+                if LinkLookup.matchesCity(city, in: place) { return true }
+                if let ward, LinkLookup.matchesRoad(ward, in: place) { return true }
+                if let near { return place.coordinate.distance(to: Coordinate(near.coordinate)) <= 120_000 }
+                return false
+            }
+            if road != nil, let near {
+                return place.coordinate.distance(to: Coordinate(near.coordinate)) <= 200_000
+            }
+            return true
+        }
 
         func result(_ hit: OpenMapServices.Place, approximate: Bool? = nil) -> (place: OpenMapServices.Place, approximate: Bool) {
             // The sender's pin is more exact than the hit's street-level point.
@@ -336,17 +387,19 @@ final class SearchModel: NSObject, ObservableObject {
         // 1. Apple Maps business search first.
         var businessHits: [OpenMapServices.Place] = []
         if let businessName {
-            let fullHits = await searchAppleBusiness(businessName, road: road, biasCenter: target)
+            let fullHits = (await searchAppleBusiness(businessName, road: road, biasCenter: searchBias))
+                .filter(isInExpectedRegion)
             businessHits = Self.mergeUnique(businessHits, with: fullHits)
             if let hit = Self.pickBusiness(from: fullHits, name: businessName, target: target,
-                                           houseNumber: houseNumber, road: road) {
+                                           houseNumber: houseNumber, road: road, ward: ward) {
                 return result(hit, approximate: target != nil && !parsed.isExactPin)
             }
             if let shortName {
-                let shortHits = await searchAppleBusiness(shortName, road: road, biasCenter: target)
+                let shortHits = (await searchAppleBusiness(shortName, road: road, biasCenter: searchBias))
+                    .filter(isInExpectedRegion)
                 businessHits = Self.mergeUnique(businessHits, with: shortHits)
                 if let hit = Self.pickBusiness(from: shortHits, name: shortName, target: target,
-                                               houseNumber: houseNumber, road: road) {
+                                               houseNumber: houseNumber, road: road, ward: ward) {
                     return result(hit, approximate: target != nil && !parsed.isExactPin)
                 }
             }
@@ -358,19 +411,22 @@ final class SearchModel: NSObject, ObservableObject {
         // 2. Address lookup with road verification.
         var validatedAnchor: OpenMapServices.Place?
         if let street {
-            let hits = await lookupPlaces(street, city: city, biasCenter: target, includeAddressServices: true)
+            let hits = (await lookupPlaces(street, city: city, biasCenter: searchBias, includeAddressServices: true))
+                .filter(isInExpectedRegion)
             if let houseNumber,
                let hit = LinkLookup.pick(from: hits, near: target, houseNumber: houseNumber, road: road) {
                 return result(hit)
             }
             validatedAnchor = LinkLookup.pick(from: hits, near: target, road: road)
             if validatedAnchor == nil, let alley = parsed.alleyQuery {
-                let alleyHits = await lookupPlaces(alley, city: city, biasCenter: target, includeAddressServices: true)
+                let alleyHits = (await lookupPlaces(alley, city: city, biasCenter: searchBias, includeAddressServices: true))
+                    .filter(isInExpectedRegion)
                 validatedAnchor = LinkLookup.pick(from: alleyHits, near: target, road: road)
             }
             if validatedAnchor == nil, let road {
                 let roadQuery = city.map { "\(road), \($0)" } ?? road
-                let roadHits = await lookupPlaces(roadQuery, city: nil, biasCenter: target, includeAddressServices: true)
+                let roadHits = (await lookupPlaces(roadQuery, city: nil, biasCenter: searchBias, includeAddressServices: true))
+                    .filter(isInExpectedRegion)
                 validatedAnchor = LinkLookup.pick(from: roadHits, near: target, road: road)
             }
         }
@@ -459,7 +515,7 @@ final class SearchModel: NSObject, ObservableObject {
 
     private static func pickBusiness(from hits: [OpenMapServices.Place], name: String,
                                      target: Coordinate?, houseNumber: String?,
-                                     road: String?) -> OpenMapServices.Place? {
+                                     road: String?, ward: String? = nil) -> OpenMapServices.Place? {
         let named = hits.filter { LinkLookup.matchesBusinessName(name, in: $0) }
         if let target {
             return LinkLookup.pick(from: named, near: target)
@@ -471,7 +527,10 @@ final class SearchModel: NSObject, ObservableObject {
             return hit
         }
         if road == nil {
-            return named.first ?? hits.first
+            if let ward, let wardHit = named.first(where: { LinkLookup.matchesRoad(ward, in: $0) }) {
+                return wardHit
+            }
+            return named.first
         }
         return nil
     }
