@@ -69,10 +69,13 @@ static int s_last_moved;                // metres dead-reckoned since the fix (s
 static int s_to_corner = -1;    // ToCorner: metres to the corner being taken (-1: not sent)
 static int64_t s_rx_ms;
 static int64_t s_stopped_since_ms;  // when speed hit 0 inside a ToCorner phase
-// The ToCorner phase: the step arrived ahead of the corner being taken, so the screen
-// shows its icon and counts down to that corner, without text, until under SWITCH_M.
+// The ToCorner phase: the next step arrived ahead of the corner being taken, so the
+// screen keeps the corner's own arrow and counts down to it without text (or shows
+// the corner's text if stopped >= 3 s) until under SWITCH_M, then swaps to the next step.
 // Ends for good for this step: a step without ToCorner, or the local switch.
 static bool s_phase;
+static int s_corner_maneuver = M_NONE;
+static char s_corner_instr[96] = "";
 static bool s_approach;  // the approach buzz is armed for this step
 static char s_instr[96] = "";
 static char s_gps[48] = "";
@@ -450,6 +453,8 @@ static void prv_update(void) {
     // The local switch to the step's full screen, silent: the step's buzz was the cue.
     if (s_phase && to_corner < SWITCH_M) {
       s_phase = false;
+      s_corner_maneuver = M_NONE;
+      s_corner_instr[0] = '\0';
       s_stopped_since_ms = 0;
       APP_LOG(APP_LOG_LEVEL_INFO, "switch %d at %d m to the corner, %d m to go", (int)s_step_id, to_corner, dist);
     }
@@ -460,7 +465,7 @@ static void prv_update(void) {
       APP_LOG(APP_LOG_LEVEL_INFO, "approach at %d m", dist);
       prv_buzz(BUZZ_APPROACH);
     }
-    v.maneuver = s_maneuver;
+    v.maneuver = (s_phase && s_corner_maneuver != M_NONE) ? s_corner_maneuver : s_maneuver;
     prv_format_distance(&v, s_phase ? to_corner : dist);
     if (v.screen == SCR_NAV) prv_format_top(&v, remain_m, remain_ms);
     else if (v.screen == SCR_CONNECTING) v.status = TR("Connecting…", "Đang kết nối…");
@@ -483,6 +488,8 @@ static void prv_update(void) {
       strncpy(v.band, TR("Connection lost", "Đã mất kết nối"), sizeof(v.band) - 1);
     } else if (s_phase && !show_corner_instr) {
       v.band[0] = '\0';
+    } else if (s_phase && show_corner_instr) {
+      strncpy(v.band, s_corner_instr[0] ? s_corner_instr : s_instr, sizeof(v.band) - 1);
     } else if (v.speeding) {
       int kmh = prv_speed_kmh();
       if (kmh <= s_speed_limit) kmh = s_speed_limit + 1;
@@ -949,7 +956,16 @@ static void prv_take_step(DictionaryIterator *iter) {
     // buzz (not for the trip's first step; the long one for a new route).
     int dist;
     prv_predict(&dist, NULL, NULL, NULL);
+    const bool same_route = s_step_id == 0 || old_step_id == 0 || s_step_id / 1000 == old_step_id / 1000;
     s_phase = s_to_corner >= 0;
+    if (s_phase && had_step && same_route && old_maneuver != M_NONE) {
+      s_corner_maneuver = old_maneuver;
+      strncpy(s_corner_instr, old_instr, sizeof(s_corner_instr) - 1);
+      s_corner_instr[sizeof(s_corner_instr) - 1] = '\0';
+    } else {
+      s_corner_maneuver = M_NONE;
+      s_corner_instr[0] = '\0';
+    }
     s_stopped_since_ms = 0;
     const int am = prv_approach_m();
     s_approach = dist > am && (!s_phase || s_distance - s_to_corner > am);
@@ -957,6 +973,8 @@ static void prv_take_step(DictionaryIterator *iter) {
             s_to_corner);
   } else if (s_to_corner < 0) {
     s_phase = false;  // the phone has passed the corner
+    s_corner_maneuver = M_NONE;
+    s_corner_instr[0] = '\0';
     s_stopped_since_ms = 0;
   }
   // Priority: navigation cues (route/step) never wait behind advisory alerts,
