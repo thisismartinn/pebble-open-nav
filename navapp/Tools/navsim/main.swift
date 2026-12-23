@@ -871,9 +871,9 @@ if alphaCheck {
     )
     let motoScooterOpts = (motoReq["costing_options"] as? [String: Any])?["motor_scooter"] as? [String: Any]
     check((motoScooterOpts?["use_primary"] as? Double) == 0.7
-          && (motoScooterOpts?["maneuver_penalty"] as? Int) == 12
+          && (motoScooterOpts?["maneuver_penalty"] as? Double) == 12.0
           && (motoScooterOpts?["alley_factor"] as? Double) == 4.0
-          && (motoScooterOpts?["service_penalty"] as? Int) == 30,
+          && (motoScooterOpts?["service_penalty"] as? Double) == 30.0,
           "routeRequest sets tuned motor_scooter costing_options for .motorbike (got \(String(describing: motoScooterOpts)))")
     let carReq = OpenMapServices.routeRequest(
         from: Coordinate(lat: 21.0, lon: 105.80), to: Coordinate(lat: 21.0, lon: 105.82),
