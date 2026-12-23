@@ -864,6 +864,81 @@ if alphaCheck {
     check(camUpdate?.alertKind == 1 && camUpdate?.speedLimitKmh == 50,
           "Guidance falls back to approaching camera speedKmh (got alert=\(camUpdate?.alertKind ?? -1), limit=\(camUpdate?.speedLimitKmh ?? -1))")
 
+    // 10. Motorbike-first routing options, backup route selection, and BackupRouteMatcher.
+    let motoReq = OpenMapServices.routeRequest(
+        from: Coordinate(lat: 21.0, lon: 105.80), to: Coordinate(lat: 21.0, lon: 105.82),
+        costing: .motorbike, language: "en-US", heading: nil
+    )
+    let motoScooterOpts = (motoReq["costing_options"] as? [String: Any])?["motor_scooter"] as? [String: Any]
+    check((motoScooterOpts?["use_primary"] as? Double) == 0.7
+          && (motoScooterOpts?["maneuver_penalty"] as? Int) == 12
+          && (motoScooterOpts?["alley_factor"] as? Double) == 4.0
+          && (motoScooterOpts?["service_penalty"] as? Int) == 30,
+          "routeRequest sets tuned motor_scooter costing_options for .motorbike (got \(String(describing: motoScooterOpts)))")
+    let carReq = OpenMapServices.routeRequest(
+        from: Coordinate(lat: 21.0, lon: 105.80), to: Coordinate(lat: 21.0, lon: 105.82),
+        costing: .car, language: "en-US", heading: nil
+    )
+    check(carReq["costing_options"] == nil, "routeRequest omits costing_options for .car")
+
+    let baseManeuvers = [
+        ValhallaManeuver(type: 1, instruction: "Start", verbalTransitionAlertInstruction: nil, streetNames: nil, beginStreetNames: nil, roundaboutExitCount: nil, beginShapeIndex: 0, endShapeIndex: 0, length: 0, time: 0),
+        ValhallaManeuver(type: 4, instruction: "Arrive", verbalTransitionAlertInstruction: nil, streetNames: nil, beginStreetNames: nil, roundaboutExitCount: nil, beginShapeIndex: 1, endShapeIndex: 1, length: 2, time: 180),
+    ]
+    let primaryCandidate = Route(shape: [Coordinate(lat: 21.0000, lon: 105.800), Coordinate(lat: 21.0000, lon: 105.820)],
+                                 maneuvers: baseManeuvers, totalTime: 180)
+    let duplicateCandidate = Route(shape: [Coordinate(lat: 21.00005, lon: 105.800), Coordinate(lat: 21.00005, lon: 105.820)],
+                                   maneuvers: baseManeuvers, totalTime: 182)
+    let parallelBackup = Route(shape: [Coordinate(lat: 21.00054, lon: 105.800), Coordinate(lat: 21.00054, lon: 105.820)],
+                               maneuvers: [
+                                   ValhallaManeuver(type: 1, instruction: "Start north", verbalTransitionAlertInstruction: nil, streetNames: nil, beginStreetNames: nil, roundaboutExitCount: nil, beginShapeIndex: 0, endShapeIndex: 0, length: 0, time: 0),
+                                   ValhallaManeuver(type: 4, instruction: "Arrive", verbalTransitionAlertInstruction: nil, streetNames: nil, beginStreetNames: nil, roundaboutExitCount: nil, beginShapeIndex: 1, endShapeIndex: 1, length: 2, time: 200),
+                               ], totalTime: 200)
+    let selected = OpenMapServices.selectRouteWithBackups(primaryCandidate, among: [duplicateCandidate, parallelBackup])
+    check(selected.backups.count == 1 && abs(selected.backups[0].totalTime - 200) < 0.01,
+          "selectRouteWithBackups keeps distinct valid alternate and deduplicates identical path (got \(selected.backups.count))")
+
+    let bannedPrimary = Route(shape: primaryCandidate.shape, maneuvers: baseManeuvers, totalTime: 250)
+    let bannedAlt = Route(shape: parallelBackup.shape, maneuvers: parallelBackup.maneuvers, totalTime: 180)
+    let rushGuarded = OpenMapServices.selectRouteWithBackups(bannedPrimary, among: [bannedAlt])
+    check(rushGuarded.backups.isEmpty && abs(rushGuarded.primary.totalTime - 250) < 0.01,
+          "selectRouteWithBackups drops backups when rush-hour guard triggers")
+
+    let matcher = BackupRouteMatcher()
+    matcher.setBackups([parallelBackup], clearCooldown: true)
+    let onBackup = Coordinate(lat: 21.00054, lon: 105.810)
+    check(matcher.evaluate(location: onBackup, accuracy: 5, course: 90, speed: 6, primaryDistance: 60, onPrimary: true, time: at(10)) == nil
+          && !matcher.isConfirming,
+          "BackupRouteMatcher ignores backup while on primary")
+    check(matcher.evaluate(location: onBackup, accuracy: 5, course: 90, speed: 0.5, primaryDistance: 60, onPrimary: false, time: at(11)) == nil
+          && !matcher.isConfirming,
+          "BackupRouteMatcher ignores stationary fixes")
+    check(matcher.evaluate(location: onBackup, accuracy: 5, course: 0, speed: 6, primaryDistance: 60, onPrimary: false, time: at(12)) == nil
+          && !matcher.isConfirming,
+          "BackupRouteMatcher ignores perpendicular crossing")
+    check(matcher.evaluate(location: onBackup, accuracy: 5, course: 90, speed: 6, primaryDistance: 60, onPrimary: false, time: at(13)) == nil
+          && matcher.isConfirming,
+          "BackupRouteMatcher fix 1 starts confirmation without switching")
+    check(matcher.evaluate(location: onBackup, accuracy: 5, course: 90, speed: 6, primaryDistance: 60, onPrimary: false, time: at(14)) == nil
+          && matcher.isConfirming,
+          "BackupRouteMatcher fix 2 continues confirmation without switching")
+    let snapped = matcher.evaluate(location: onBackup, accuracy: 5, course: 90, speed: 6, primaryDistance: 60, onPrimary: false, time: at(15))
+    check(snapped != nil && !matcher.isConfirming,
+          "BackupRouteMatcher fix 3 snaps to backup route and clears confirming state")
+
+    let parallelBackup2 = Route(shape: [Coordinate(lat: 21.00108, lon: 105.800), Coordinate(lat: 21.00108, lon: 105.820)],
+                                maneuvers: parallelBackup.maneuvers, totalTime: 210)
+    matcher.setBackups([parallelBackup2], clearCooldown: false)
+    let onBackup2 = Coordinate(lat: 21.00108, lon: 105.810)
+    check(matcher.evaluate(location: onBackup2, accuracy: 5, course: 90, speed: 6, primaryDistance: 120, onPrimary: false, time: at(18)) == nil
+          && matcher.evaluate(location: onBackup2, accuracy: 5, course: 90, speed: 6, primaryDistance: 120, onPrimary: false, time: at(19)) == nil
+          && matcher.evaluate(location: onBackup2, accuracy: 5, course: 90, speed: 6, primaryDistance: 120, onPrimary: false, time: at(20)) == nil,
+          "BackupRouteMatcher enforces 20s post-switch cooldown")
+    check(matcher.evaluate(location: onBackup2, accuracy: 5, course: 90, speed: 6, primaryDistance: 120, onPrimary: false, time: at(36)) == nil
+          && matcher.evaluate(location: onBackup2, accuracy: 5, course: 90, speed: 6, primaryDistance: 120, onPrimary: false, time: at(37)) == nil
+          && matcher.evaluate(location: onBackup2, accuracy: 5, course: 90, speed: 6, primaryDistance: 120, onPrimary: false, time: at(38)) != nil,
+          "BackupRouteMatcher switches normally after cooldown expires")
+
     print(failures == 0 ? "alpha-check OK" : "alpha-check FAILED (\(failures))")
     exit(failures == 0 ? 0 : 1)
 }

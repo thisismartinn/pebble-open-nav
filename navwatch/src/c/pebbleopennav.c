@@ -332,24 +332,24 @@ static bool prv_buzz_is_nav(int buzz) {
 }
 
 static void prv_buzz_play(int buzz) {
-  static const uint32_t approach[] = { 150, 100, 150 };
-  static const uint32_t speeding[] = { 100, 100, 100, 100, 100 };  // three shorts (alpha-feature)
-  static const uint32_t camera[] = { 80, 80, 80 };  // two shorts (alpha-feature)
+  static const uint32_t approach[] = { 100, 90, 280 };           // short-long (470 ms)
+  static const uint32_t speeding[] = { 110, 80, 110, 80, 110 };  // three quick pulses (490 ms) (alpha-feature)
+  static const uint32_t camera[] = { 240, 80, 100 };             // long-short (420 ms) (alpha-feature)
   int ms;
   switch (buzz) {
     case BUZZ_STEP: vibes_short_pulse(); ms = 250; break;
     case BUZZ_ROUTE: vibes_long_pulse(); ms = 500; break;
     case BUZZ_SPEEDING:
       vibes_enqueue_custom_pattern((VibePattern){ .durations = speeding, .num_segments = ARRAY_LENGTH(speeding) });
-      ms = 500;
+      ms = 490;
       break;
     case BUZZ_CAMERA:
       vibes_enqueue_custom_pattern((VibePattern){ .durations = camera, .num_segments = ARRAY_LENGTH(camera) });
-      ms = 240;
+      ms = 420;
       break;
     default:
       vibes_enqueue_custom_pattern((VibePattern){ .durations = approach, .num_segments = ARRAY_LENGTH(approach) });
-      ms = 400;
+      ms = 470;
       break;
   }
   light_enable_interaction();

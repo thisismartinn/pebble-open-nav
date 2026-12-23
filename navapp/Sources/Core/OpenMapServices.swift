@@ -33,6 +33,15 @@ public enum OpenMapServices {
     ///     `NavigationController`), kept off the route. Dropped if no route avoids them.
     public static func route(from: Coordinate, to: Coordinate, costing: Costing, language: String,
                              heading: Int? = nil, avoiding: [Coordinate] = []) async throws -> Route {
+        try await routeWithBackups(from: from, to: to, costing: costing, language: language,
+                                   heading: heading, avoiding: avoiding).primary
+    }
+
+    /// Same parallel requests as `route(...)`, also returning up to 2 distinct valid
+    /// alternate routes as silent mid-trip backups.
+    public static func routeWithBackups(from: Coordinate, to: Coordinate, costing: Costing, language: String,
+                                        heading: Int? = nil,
+                                        avoiding: [Coordinate] = []) async throws -> (primary: Route, backups: [Route]) {
         @Sendable func request(alternatives: Bool, avoiding: [Coordinate]) async throws -> Data {
             try await post(routeRequest(from: from, to: to, costing: costing, language: language, heading: heading,
                                         leavingNow: !alternatives, alternatives: alternatives ? 2 : 0,
@@ -48,7 +57,7 @@ public enum OpenMapServices {
         let best = try parseRoutes(reference, language: language)[0]
         // None when they failed, e.g. with no route avoiding those roads.
         let alternatives = (await others).flatMap { try? parseRoutes($0, language: language) } ?? []
-        return fewestTurns(best, among: alternatives)
+        return selectRouteWithBackups(best, among: alternatives)
     }
 
     /// `best`, or among `others` taking at most 5% longer, the one with the fewest turns
@@ -65,6 +74,51 @@ public enum OpenMapServices {
             $0.totalTime >= best.totalTime * 0.98 && $0.totalTime <= best.totalTime * 1.05
         }
         return candidates.min { ($0.turns, $0.totalTime) < ($1.turns, $1.totalTime) } ?? best
+    }
+
+    /// Selects the primary route via `fewestTurns` and keeps up to 2 distinct valid alternates
+    /// (within `0.98...1.35` of `best.totalTime`) as silent backups, applying the same
+    /// rush-hour ban guard as `fewestTurns`.
+    public static func selectRouteWithBackups(_ best: Route, among others: [Route]) -> (primary: Route, backups: [Route]) {
+        if let fastestAlt = others.map(\.totalTime).min(), best.totalTime > fastestAlt * 1.05 {
+            return (best, [])
+        }
+        let primary = fewestTurns(best, among: others)
+        let candidates = ([best] + others)
+            .filter {
+                $0.shape.count >= 2 && $0.maneuvers.count >= 2
+                    && $0.totalTime >= best.totalTime * 0.98
+                    && $0.totalTime <= best.totalTime * 1.35
+            }
+            .sorted { ($0.turns, $0.totalTime) < ($1.turns, $1.totalTime) }
+        var backups: [Route] = []
+        for candidate in candidates {
+            if backups.count >= 2 { break }
+            if isSameRoute(candidate, primary) || backups.contains(where: { isSameRoute(candidate, $0) }) {
+                continue
+            }
+            backups.append(candidate)
+        }
+        return (primary, backups)
+    }
+
+    private static func isSameRoute(_ a: Route, _ b: Route) -> Bool {
+        let lenTol = max(50.0, min(a.totalLength, b.totalLength) * 0.05)
+        if a.maneuvers.map(\.instruction) == b.maneuvers.map(\.instruction),
+           abs(a.totalLength - b.totalLength) < lenTol {
+            return true
+        }
+        guard a.shape.count >= 2, b.shape.count >= 2, a.totalLength > 0 else { return false }
+        for frac in [0.2, 0.4, 0.6, 0.8] {
+            let pt = Route.point(at: a.totalLength * frac, shape: a.shape, cumulative: a.cumulative)
+            var minDist = Double.greatestFiniteMagnitude
+            for i in 0..<(b.shape.count - 1) {
+                let d = project(pt, onto: b.shape[i], b.shape[i + 1]).distance
+                if d < minDist { minDist = d }
+            }
+            if minDist > 35.0 { return false }
+        }
+        return true
     }
 
     private static func post(_ body: [String: Any]) async throws -> Data {
@@ -95,6 +149,16 @@ public enum OpenMapServices {
             "costing": costing.rawValue,
             "directions_options": ["language": language, "units": "kilometers"],
         ]
+        if costing == .motorbike {
+            body["costing_options"] = [
+                "motor_scooter": [
+                    "use_primary": 0.7,
+                    "maneuver_penalty": 12,
+                    "alley_factor": 4.0,
+                    "service_penalty": 30,
+                ]
+            ]
+        }
         if leavingNow { body["date_time"] = ["type": 0] }  // depart now, in the start's local time
         if alternatives > 0 { body["alternates"] = alternatives }
         if !avoiding.isEmpty { body["exclude_locations"] = avoiding.map { ["lat": $0.lat, "lon": $0.lon] } }

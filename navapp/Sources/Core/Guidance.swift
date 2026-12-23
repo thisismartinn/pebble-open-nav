@@ -472,6 +472,94 @@ public final class Guidance {
     }
 }
 
+/// Evaluates cached alternate routes when the rider leaves the primary route and requires
+/// consecutive aligned fixes before snapping silently without a server round-trip.
+public final class BackupRouteMatcher {
+    public var maxBackupDistance = 25.0
+    public var minAdvantageMeters = 25.0
+    public var maxCourseOffsetDegrees = 60.0
+    public var minSpeed = 1.5
+    public var requiredFixes = 3
+    public var cooldownSeconds = 20.0
+
+    private var backups: [Route] = []
+    private var candidateIndex: Int?
+    private var streak = 0
+    private var cooldownUntil = Date.distantPast
+
+    public init() {}
+
+    public var backupCount: Int { backups.count }
+    public var isConfirming: Bool { candidateIndex != nil && streak > 0 }
+
+    public func setBackups(_ routes: [Route], clearCooldown: Bool = false) {
+        backups = routes
+        candidateIndex = nil
+        streak = 0
+        if clearCooldown { cooldownUntil = .distantPast }
+    }
+
+    public func reset() {
+        backups = []
+        candidateIndex = nil
+        streak = 0
+        cooldownUntil = .distantPast
+    }
+
+    public func evaluate(location: Coordinate, accuracy: Double, course: Double?, speed: Double,
+                         primaryDistance: Double, onPrimary: Bool, time: Date) -> Route? {
+        if backups.isEmpty || time < cooldownUntil || onPrimary || speed < minSpeed {
+            candidateIndex = nil
+            streak = 0
+            return nil
+        }
+        guard let course else {
+            candidateIndex = nil
+            streak = 0
+            return nil
+        }
+        let maxDist = max(maxBackupDistance, accuracy)
+        var bestIdx: Int?
+        var bestDistance = Double.greatestFiniteMagnitude
+        for (idx, route) in backups.enumerated() {
+            let shape = route.shape, cum = route.cumulative
+            guard shape.count >= 2, route.maneuvers.count >= 2 else { continue }
+            var routeBest = Double.greatestFiniteMagnitude
+            for i in 0..<(shape.count - 1) {
+                guard cum[i + 1] - cum[i] > 1 else { continue }
+                let segBearing = shape[i].bearing(to: shape[i + 1])
+                let diff = abs((segBearing - course + 540).truncatingRemainder(dividingBy: 360) - 180)
+                guard diff <= maxCourseOffsetDegrees else { continue }
+                let d = project(location, onto: shape[i], shape[i + 1]).distance
+                if d < routeBest { routeBest = d }
+            }
+            if routeBest <= maxDist, primaryDistance >= routeBest + minAdvantageMeters, routeBest < bestDistance {
+                bestDistance = routeBest
+                bestIdx = idx
+            }
+        }
+        guard let bestIdx else {
+            candidateIndex = nil
+            streak = 0
+            return nil
+        }
+        if bestIdx == candidateIndex {
+            streak += 1
+        } else {
+            candidateIndex = bestIdx
+            streak = 1
+        }
+        if streak >= requiredFixes {
+            let chosen = backups.remove(at: bestIdx)
+            candidateIndex = nil
+            streak = 0
+            cooldownUntil = time.addingTimeInterval(cooldownSeconds)
+            return chosen
+        }
+        return nil
+    }
+}
+
 /// Settings every watch payload carries.
 public struct WatchContext: Sendable {
     /// Phone language. The nav app is the watch's only reliable source for it:
