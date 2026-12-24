@@ -41,7 +41,8 @@ final class SearchModel: NSObject, ObservableObject {
     private var searchTask: Task<Void, Never>?
     private var addressTask: Task<Void, Never>?
     private var reverseTask: Task<Void, Never>?
-    private var webRefineTask: Task<Void, Never>?
+    private var activeWebTask: Task<Coordinate?, Never>?
+    private var linkRequestID = 0
     private var cityCenters: [String: Coordinate] = [:]
     private var lookup: MKMapItemRequest?
 
@@ -166,12 +167,20 @@ final class SearchModel: NSObject, ObservableObject {
     @discardableResult
     func openMapLink(_ rawInput: String,
                      onAutoStart: ((OpenMapServices.Place) -> Void)? = nil) async -> OpenMapServices.Place? {
-        webRefineTask?.cancel()
-        webRefineTask = nil
+        linkRequestID += 1
+        let requestID = linkRequestID
+        dismissCard()
         resolvingLink = true
-        defer { resolvingLink = false }
+        defer {
+            if linkRequestID == requestID {
+                activeWebTask?.cancel()
+                activeWebTask = nil
+                resolvingLink = false
+            }
+        }
 
         guard let parsed = await MapLinkParser.resolve(rawInput) else {
+            guard linkRequestID == requestID else { return nil }
             errorMessage = String(localized: "Couldn't read a location from this link.")
             return nil
         }
@@ -179,6 +188,7 @@ final class SearchModel: NSObject, ObservableObject {
         let cityCenter: Coordinate? = parsed.coordinate == nil
             ? await resolveCityCenter(for: parsed.addressCity)
             : nil
+        guard linkRequestID == requestID else { return nil }
 
         let isPlausibleWebCoord: (Coordinate) -> Bool = { coord in
             guard !MapLinkParser.isPlaceholderCoordinate(lat: coord.lat, lon: coord.lon) else { return false }
@@ -191,27 +201,44 @@ final class SearchModel: NSObject, ObservableObject {
         var webTask: Task<Coordinate?, Never>?
         func startWebFallbackIfNeeded() {
             if let webURL, webTask == nil {
-                webTask = Task { await WebMapResolver.resolveCoordinate(for: webURL, near: cityCenter) }
+                let task = Task { await WebMapResolver.resolveCoordinate(for: webURL, near: cityCenter) }
+                webTask = task
+                activeWebTask = task
             }
         }
 
         var found = await place(for: parsed, cityCenter: cityCenter, onStep1Miss: startWebFallbackIfNeeded)
+        guard linkRequestID == requestID else {
+            webTask?.cancel()
+            return nil
+        }
 
         if let existing = found, !existing.approximate {
             // Exact hit from Apple Maps / OSM: cancel any speculative WebView work immediately.
             webTask?.cancel()
             webTask = nil
+            activeWebTask = nil
         }
 
-        // If we got nothing (or auto-starting navigation from an approximate hit), wait for WebView now.
-        let needsSyncWebWait = (found == nil) || (found?.approximate == true && onAutoStart != nil)
-        if needsSyncWebWait {
+        // Wait for the in-flight WebView whenever we have no result or only an approximate area,
+        // so we never flash an unverified pin (or let the rider tap Go on it) while the exact
+        // pin is still resolving. Falls back to `found` if WebView fails or times out.
+        if found == nil || found?.approximate == true {
             startWebFallbackIfNeeded()
-            if let webCoord = await webTask?.value, isPlausibleWebCoord(webCoord) {
-                found = await Self.webResolvedPlace(coord: webCoord, parsed: parsed, fallback: found?.place)
+            if let pendingWeb = webTask {
+                let webCoord = await withTaskCancellationHandler {
+                    await pendingWeb.value
+                } onCancel: {
+                    pendingWeb.cancel()
+                }
+                if let webCoord, isPlausibleWebCoord(webCoord) {
+                    found = await Self.webResolvedPlace(coord: webCoord, parsed: parsed, fallback: found?.place)
+                }
+                webTask = nil
+                activeWebTask = nil
             }
-            webTask = nil
         }
+        guard linkRequestID == requestID else { return nil }
 
         guard let found else {
             // Fallback D: if we parsed a place name or street from the link, pre-fill search so
@@ -257,33 +284,6 @@ final class SearchModel: NSObject, ObservableObject {
                                                longitude: found.place.coordinate.lon)
         )
         card = details
-
-        // Progressive refinement: if we showed an Approximate Area card right away, let the
-        // in-flight WebView silently upgrade the pin to Shared Location once it finishes.
-        if found.approximate, let pendingWeb = webTask {
-            let refiningCardID = details.id
-            let basePlace = found.place
-            webRefineTask = Task { [weak self] in
-                let webCoord = await withTaskCancellationHandler {
-                    await pendingWeb.value
-                } onCancel: {
-                    pendingWeb.cancel()
-                }
-                guard let webCoord, isPlausibleWebCoord(webCoord), !Task.isCancelled else { return }
-                let refined = await Self.webResolvedPlace(coord: webCoord, parsed: parsed, fallback: basePlace)
-                guard let self, !Task.isCancelled, self.card?.id == refiningCardID else { return }
-                self.card = PlaceDetails(
-                    name: refined.place.name,
-                    category: String(localized: "Shared Location"),
-                    address: refined.place.detail.isEmpty ? nil : refined.place.detail,
-                    coordinate: CLLocationCoordinate2D(latitude: refined.place.coordinate.lat,
-                                                       longitude: refined.place.coordinate.lon)
-                )
-            }
-        } else {
-            webTask?.cancel()
-        }
-
         return details.place
     }
 
@@ -417,7 +417,11 @@ final class SearchModel: NSObject, ObservableObject {
                let hit = LinkLookup.pick(from: hits, near: target, houseNumber: houseNumber, road: road) {
                 return result(hit)
             }
-            validatedAnchor = LinkLookup.pick(from: hits, near: target, road: road)
+            if let road {
+                validatedAnchor = LinkLookup.pick(from: hits, near: target, road: road)
+            } else {
+                validatedAnchor = LinkLookup.pickNamedAnchor(from: hits, query: street, near: target, ward: ward)
+            }
             if validatedAnchor == nil, let alley = parsed.alleyQuery {
                 let alleyHits = (await lookupPlaces(alley, city: city, biasCenter: searchBias, includeAddressServices: true))
                     .filter(isInExpectedRegion)
@@ -672,8 +676,8 @@ final class SearchModel: NSObject, ObservableObject {
         }
         reverseTask?.cancel()
         reverseTask = nil
-        webRefineTask?.cancel()
-        webRefineTask = nil
+        activeWebTask?.cancel()
+        activeWebTask = nil
         card = PlaceDetails(feature: feature)
         let request = MKMapItemRequest(feature: feature)
         lookup = request
@@ -687,8 +691,8 @@ final class SearchModel: NSObject, ObservableObject {
     func dismissCard() {
         reverseTask?.cancel()
         reverseTask = nil
-        webRefineTask?.cancel()
-        webRefineTask = nil
+        activeWebTask?.cancel()
+        activeWebTask = nil
         lookup?.cancel()
         lookup = nil
         selectedFeature = nil

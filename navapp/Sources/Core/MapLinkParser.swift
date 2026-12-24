@@ -547,6 +547,52 @@ public enum LinkLookup {
         return matched >= needed
     }
 
+    private static let genericAnchorPrefixes: Set<String> = [
+        "khu", "tap", "the", "toa", "nha", "chung", "cu",
+    ]
+
+    /// Picks a verified hit for an unnumbered place/complex/road query (`road == nil`),
+    /// rejecting generic city- or ward-only geocoder fallbacks such as `"Hà Nội"` or
+    /// `"Cổ Nhuế 1"` for `"Hanhud Cổ Nhuế 1, Nghĩa Đô, Hà Nội"`.
+    public static func pickNamedAnchor(
+        from places: [OpenMapServices.Place],
+        query: String,
+        near target: Coordinate?,
+        ward: String? = nil,
+        tolerance: Double = toleranceMeters
+    ) -> OpenMapServices.Place? {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+
+        let strippedStreetPrefix: String? = {
+            guard let r = trimmed.range(of: #"^(?:phố|đường|pho|duong|p\.|đ\.)\s+"#,
+                                        options: [.regularExpression, .caseInsensitive]) else { return nil }
+            let rest = trimmed[r.upperBound...].trimmingCharacters(in: .whitespacesAndNewlines)
+            return rest.split(whereSeparator: \.isWhitespace).count >= 2 ? rest : nil
+        }()
+
+        let allTokens = foldedTokens(trimmed)
+        let significant = allTokens.filter { !genericAnchorPrefixes.contains($0) }
+        let requiredTokens = significant.count >= 2 ? significant : allTokens
+
+        let matched = places.filter { place in
+            if matchesRoad(trimmed, in: place) { return true }
+            if let strippedStreetPrefix, matchesRoad(strippedStreetPrefix, in: place) { return true }
+            guard !requiredTokens.isEmpty else { return false }
+            let hitTokens = Set(foldedTokens(place.name + " " + place.detail))
+            return requiredTokens.allSatisfy { hitTokens.contains($0) }
+        }
+        guard !matched.isEmpty else { return nil }
+
+        if let target {
+            return pick(from: matched, near: target, tolerance: tolerance)
+        }
+        if let ward, let wardHit = matched.first(where: { matchesRoad(ward, in: $0) }) {
+            return wardHit
+        }
+        return matched.first
+    }
+
     /// Whether the hit's name or address contains `number` as a whole, not inside a longer number.
     /// Slash numbers ("27/289") also match alley phrasing ("27 Ngõ 289", "27 Ng. 289", "27 Hẻm 289")
     /// and space-separated Apple Maps phrasing ("47 84 Ngoc Khanh Lane", "5/33 84 Ngoc Khanh Lane"),

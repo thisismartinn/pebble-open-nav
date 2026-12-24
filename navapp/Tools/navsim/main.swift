@@ -939,6 +939,39 @@ if alphaCheck {
           && matcher.evaluate(location: onBackup2, accuracy: 5, course: 90, speed: 6, primaryDistance: 120, onPrimary: false, time: at(38)) != nil,
           "BackupRouteMatcher switches normally after cooldown expires")
 
+    // 11. Streetless/unnumbered anchor verification (Hanhud Cổ Nhuế 1 link).
+    let hanhud = MapLinkParser.parse("https://maps.google.com?q=Hanhud+C%E1%BB%95+Nhu%E1%BA%BF+1,+Ngh%C4%A9a+%C4%90%C3%B4,+H%C3%A0+N%E1%BB%99i&ftid=0x3135ab9f9b82d19b:0x5fe278d533f15330&entry=gps")
+    check(hanhud?.displayName == "Hanhud Cổ Nhuế 1"
+          && hanhud?.normalizedAddressStreet == "Hanhud Cổ Nhuế 1"
+          && hanhud?.roadName == nil
+          && hanhud?.addressWard == "Nghĩa Đô"
+          && hanhud?.addressCity == "Hà Nội"
+          && hanhud?.resolvedURL != nil,
+          "Hanhud Cổ Nhuế 1 link parses cleanly (got \(String(describing: hanhud?.displayName)) / \(String(describing: hanhud?.normalizedAddressStreet)) / \(String(describing: hanhud?.roadName)) / \(String(describing: hanhud?.addressWard)) / \(String(describing: hanhud?.addressCity)))")
+    let genericFallbacks = [
+        OpenMapServices.Place(name: "Cổ Nhuế 1", detail: "Bắc Từ Liêm, Hà Nội", coordinate: pin),
+        OpenMapServices.Place(name: "Hà Nội", detail: "Việt Nam", coordinate: pin),
+        OpenMapServices.Place(name: "Nghĩa Đô", detail: "Cầu Giấy, Hà Nội", coordinate: pin),
+    ]
+    check(LinkLookup.pickNamedAnchor(from: genericFallbacks, query: "Hanhud Cổ Nhuế 1", near: nil, ward: "Nghĩa Đô") == nil,
+          "pickNamedAnchor rejects generic ward/city fallbacks for Hanhud Cổ Nhuế 1")
+    let hanhudBTL = OpenMapServices.Place(name: "Chung cư Hanhud Cổ Nhuế 1", detail: "Bắc Từ Liêm, Hà Nội", coordinate: pin)
+    let hanhudND = OpenMapServices.Place(name: "Chung cư Hanhud Cổ Nhuế 1", detail: "Nghĩa Đô, Hà Nội", coordinate: pin)
+    check(LinkLookup.pickNamedAnchor(from: [hanhudBTL], query: "Hanhud Cổ Nhuế 1", near: nil, ward: "Nghĩa Đô")?.detail == "Bắc Từ Liêm, Hà Nội",
+          "pickNamedAnchor accepts Chung cư Hanhud Cổ Nhuế 1 even when ward differs")
+    check(LinkLookup.pickNamedAnchor(from: [hanhudBTL, hanhudND], query: "Hanhud Cổ Nhuế 1", near: nil, ward: "Nghĩa Đô")?.detail == "Nghĩa Đô, Hà Nội",
+          "pickNamedAnchor prefers matching ward when multiple hits match")
+    let bacThanhCong = OpenMapServices.Place(name: "Tập thể Bắc Thành Công", detail: "Giảng Võ, Hà Nội", coordinate: pin)
+    let thanhCong = OpenMapServices.Place(name: "Thành Công", detail: "Ba Đình, Hà Nội", coordinate: pin)
+    check(LinkLookup.pickNamedAnchor(from: [thanhCong, bacThanhCong], query: "Khu tập thể Bắc Thành Công", near: nil, ward: "Giảng Võ")?.name == "Tập thể Bắc Thành Công",
+          "pickNamedAnchor accepts Tập thể Bắc Thành Công and rejects bare Thành Công")
+    let giangVoHit = OpenMapServices.Place(name: "Giang Vo Street", detail: "Ba Dinh, Hanoi", coordinate: pin)
+    check(LinkLookup.pickNamedAnchor(from: [giangVoHit], query: "Phố Giảng Võ", near: nil) != nil,
+          "pickNamedAnchor matches Phố Giảng Võ against Giang Vo Street")
+    let bunBoHue = OpenMapServices.Place(name: "Bún Bò Huế", detail: "Đống Đa, Hà Nội", coordinate: pin)
+    check(LinkLookup.pickNamedAnchor(from: [bunBoHue], query: "Phố Huế", near: nil) == nil,
+          "pickNamedAnchor rejects Bún Bò Huế for Phố Huế")
+
     print(failures == 0 ? "alpha-check OK" : "alpha-check FAILED (\(failures))")
     exit(failures == 0 ? 0 : 1)
 }
