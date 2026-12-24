@@ -990,7 +990,7 @@ if alphaCheck {
           "embedRequest ignores shorteners and non-Google URLs")
 
     let hanhudEmbedHTML = Data(#"""
-    <script>function onEmbedLoad() { initEmbed([null,[[["0x3135ab9f9b82d19b:0x5fe278d533f15330","Hanhud Cổ Nhuế 1, Nghĩa Đô, Hà Nội, Vietnam",[21.0496766,105.78418],"6909217635434582832"],"Hanhud Cổ Nhuế 1",["Nghĩa Đô","Hà Nội","Vietnam"]]]); }</script>
+    <script>function onEmbedLoad() { initEmbed([null,[[["0x3135ab9f9b82d19b:0x5fe278d533f15330","Hanhud Cổ Nhuế 1, Nghĩa Đô, Hà Nội, Vietnam",[21.0496766,105.78418],"6909217635434582832"],"Hanhud Cổ Nhuế 1",["Nghĩa Đô","Hà Nội","Vietnam"]]]]); }</script>
     """#.utf8)
     let parsedHanhud = MapLinkParser.parseEmbedHTML(hanhudEmbedHTML)
     check(near(parsedHanhud?.coordinate, 21.0496766, 105.78418)
@@ -1000,7 +1000,7 @@ if alphaCheck {
           "parseEmbedHTML extracts exact pin, short name, stripped address, and ftid (got \(String(describing: parsedHanhud)))")
 
     let sydneyEmbedHTML = Data(#"""
-    <script>initEmbed([null,[[["0x6b12ae665e892fdd:0x3133f8d75a1ac251","Sydney Opera House, Bennelong Point, Sydney NSW 2000, Australia",[-33.8567844,151.2152967]],"Sydney Opera House","note ]); inside string"]]);</script>
+    <script>initEmbed([null,[[["0x6b12ae665e892fdd:0x3133f8d75a1ac251","Sydney Opera House, Bennelong Point, Sydney NSW 2000, Australia",[-33.8567844,151.2152967]],"Sydney Opera House","note ]); inside string"]]]);</script>
     """#.utf8)
     let parsedSydney = MapLinkParser.parseEmbedHTML(sydneyEmbedHTML)
     check(near(parsedSydney?.coordinate, -33.8567844, 151.2152967)
