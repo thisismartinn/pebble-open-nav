@@ -960,13 +960,22 @@ public enum MapLinkParser {
             return (ftid, fullText, Coordinate(lat: lat, lon: lon))
         }
 
-        func findRecord(_ node: Any) -> (ftid: String, fullText: String, coord: Coordinate, shortName: String?)? {
+        func findRecord(_ node: Any) -> (ftid: String, fullText: String, coord: Coordinate, shortName: String?, addressLines: [String])? {
             guard let arr = node as? [Any] else { return nil }
             if arr.count >= 2, let tuple = extractPlaceTuple(arr[0]) {
-                return (tuple.ftid, tuple.fullText, tuple.coord, cleanLabel(arr[1] as? String))
+                var addressLines: [String] = []
+                if arr.count >= 3, let rawLines = arr[2] as? [Any], !rawLines.isEmpty {
+                    let strings = rawLines.compactMap {
+                        ($0 as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
+                    }
+                    if strings.count == rawLines.count {
+                        addressLines = strings
+                    }
+                }
+                return (tuple.ftid, tuple.fullText, tuple.coord, cleanLabel(arr[1] as? String), addressLines)
             }
             if let tuple = extractPlaceTuple(arr) {
-                return (tuple.ftid, tuple.fullText, tuple.coord, nil)
+                return (tuple.ftid, tuple.fullText, tuple.coord, nil, [])
             }
             for child in arr {
                 if let hit = findRecord(child) {
@@ -977,14 +986,20 @@ public enum MapLinkParser {
         }
 
         guard let found = findRecord(root) else { return nil }
-        var address = found.fullText.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let name = found.shortName {
-            let prefix = "\(name), "
-            if address.count > prefix.count,
-               address.lowercased().hasPrefix(prefix.lowercased()) {
-                let rest = String(address.dropFirst(prefix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
-                if !rest.isEmpty { address = rest }
+        let address: String
+        if !found.addressLines.isEmpty {
+            address = found.addressLines.joined(separator: ", ")
+        } else {
+            var fallback = found.fullText.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let name = found.shortName {
+                let prefix = "\(name), "
+                if fallback.count > prefix.count,
+                   fallback.lowercased().hasPrefix(prefix.lowercased()) {
+                    let rest = String(fallback.dropFirst(prefix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !rest.isEmpty { fallback = rest }
+                }
             }
+            address = fallback
         }
         return EmbedPlace(coordinate: found.coord, name: found.shortName, address: address.nonEmpty, ftid: found.ftid)
     }

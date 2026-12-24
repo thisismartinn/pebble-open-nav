@@ -1019,6 +1019,22 @@ if alphaCheck {
     check(MapLinkParser.parseEmbedHTML(badOrNullHTML) == nil,
           "parseEmbedHTML rejects Null Island [0, 0]")
 
+    let beThuiEmbedHTML = Data(#"""
+    <script>initEmbed([null,[[["0x3135ab0000000001:0x0000000000000002","Số 01 Bê thui 19 cs4, N07A kđt Dịch Vọng, Cầu Giấy, Hà Nội, Vietnam",[21.0293,105.7942],"2"],"Bê thui 19 cs4",["Số 01, N07A kđt Dịch Vọng","Cầu Giấy","Hà Nội, Vietnam"]]]]);</script>
+    """#.utf8)
+    let parsedBeThui = MapLinkParser.parseEmbedHTML(beThuiEmbedHTML)
+    check(parsedBeThui?.name == "Bê thui 19 cs4"
+          && parsedBeThui?.address == "Số 01, N07A kđt Dịch Vọng, Cầu Giấy, Hà Nội, Vietnam",
+          "parseEmbedHTML uses structured addressLines so business name is not duplicated in address (got \(String(describing: parsedBeThui)))")
+
+    let bistroEmbedHTML = Data(#"""
+    <script>initEmbed([null,[[["0x3135ab6d7f522195:0x1c56375df7ed0f8b","2 The Bistro, 2C P. Kim Mã, Khu Ngoại Giao Đoàn Vạn Phúc, Ngọc Hà, Hà Nội, Vietnam",[21.030954,105.816635],"2041880357790093195"],"The Bistro",["2, 2C P. Kim Mã","Khu Ngoại Giao Đoàn Vạn Phúc","Ngọc Hà, Hà Nội, Vietnam"]]]]);</script>
+    """#.utf8)
+    let parsedBistro = MapLinkParser.parseEmbedHTML(bistroEmbedHTML)
+    check(parsedBistro?.name == "The Bistro"
+          && parsedBistro?.address == "2, 2C P. Kim Mã, Khu Ngoại Giao Đoàn Vạn Phúc, Ngọc Hà, Hà Nội, Vietnam",
+          "parseEmbedHTML extracts canonical name and addressLines for 2 The Bistro (got \(String(describing: parsedBistro)))")
+
     print(failures == 0 ? "alpha-check OK" : "alpha-check FAILED (\(failures))")
     exit(failures == 0 ? 0 : 1)
 }

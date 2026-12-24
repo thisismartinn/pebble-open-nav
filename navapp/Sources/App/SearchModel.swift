@@ -352,19 +352,19 @@ final class SearchModel: NSObject, ObservableObject {
         let coordText = String(format: "%.5f, %.5f", coord.lat, coord.lon)
         let name: String
         let detail: String
-        if let preferredName = parsed.businessName ?? embed.name ?? parsed.displayName {
+        if let preferredName = embed.name ?? parsed.businessName ?? parsed.displayName {
             name = preferredName
-            detail = parsed.displayAddress ?? embed.address ?? fallback?.detail ?? coordText
+            detail = embed.address ?? parsed.displayAddress ?? fallback?.detail ?? coordText
         } else if let fallback {
             name = fallback.name
-            detail = parsed.displayAddress ?? embed.address ?? fallback.detail
+            detail = embed.address ?? parsed.displayAddress ?? fallback.detail
         } else {
             let reverse = try? await OpenMapServices.reverseGeocode(coord)
             var revName = reverse?.name ?? ""
             if revName == String(localized: "Unnamed place") { revName = "" }
             name = revName.isEmpty ? String(localized: "Shared Location") : revName
             let revDetail = reverse?.detail ?? ""
-            detail = parsed.displayAddress ?? embed.address ?? (revDetail.isEmpty ? coordText : revDetail)
+            detail = embed.address ?? parsed.displayAddress ?? (revDetail.isEmpty ? coordText : revDetail)
         }
         return (OpenMapServices.Place(name: name, detail: detail, coordinate: coord), false)
     }
