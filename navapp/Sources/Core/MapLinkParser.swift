@@ -820,6 +820,197 @@ public enum MapLinkParser {
         return best ?? initial
     }
 
+    // MARK: - Lightweight Google Maps /maps/embed resolver (no JS / WKWebView)
+
+    public struct EmbedPlace: Equatable, Sendable {
+        public let coordinate: Coordinate
+        public let name: String?
+        public let address: String?
+        public let ftid: String?
+
+        public init(coordinate: Coordinate, name: String? = nil, address: String? = nil, ftid: String? = nil) {
+            self.coordinate = coordinate
+            self.name = name
+            self.address = address
+            self.ftid = ftid
+        }
+    }
+
+    private static let ftidValueRegex = try! NSRegularExpression(
+        pattern: #"^0x[0-9a-f]+:0x[0-9a-f]+$"#,
+        options: [.caseInsensitive]
+    )
+    private static let dataFtidRegex = try! NSRegularExpression(
+        pattern: #"!1s(0x[0-9a-f]+:0x[0-9a-f]+)"#,
+        options: [.caseInsensitive]
+    )
+
+    /// Builds a ~2–4 KB Google Maps `/maps/embed` URL for a resolved Google Maps link.
+    /// Returns `hasPlaceID == true` when uniquely keyed by `ftid` or `cid`, or `false` for text queries.
+    public static func embedRequest(for url: URL) -> (url: URL, hasPlaceID: Bool)? {
+        guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https",
+              let host = url.host?.lowercased() else {
+            return nil
+        }
+        let components = URLComponents(url: url, resolvingAgainstBaseURL: false)
+        let lowerPath = url.path.lowercased()
+        let items = components?.queryItems ?? []
+        guard isGoogleMapsHost(host: host, lowerPath: lowerPath),
+              !isShortener(host: host, lowerPath: lowerPath, items: items) else {
+            return nil
+        }
+
+        // Priority 1: ftid query param or `!1s0x...:0x...` in /data=.
+        if let rawFtid = queryValue("ftid", in: items),
+           ftidValueRegex.firstMatch(in: rawFtid, range: NSRange(rawFtid.startIndex..., in: rawFtid)) != nil,
+           let embedURL = URL(string: "https://www.google.com/maps/embed?pb=!1m18!1m12!1m3!1d1000!2d0!3d0!2m3!1f0!2f0!3f0!3m2!1i1024!2i768!4f13.1!3m3!1m2!1s\(rawFtid)!2s!5e0!3m2!1sen!2s!4v1") {
+            return (embedURL, true)
+        }
+        let fullStr = url.absoluteString
+        for candidate in [fullStr, fullStr.removingPercentEncoding ?? fullStr] {
+            let ns = candidate as NSString
+            if let match = dataFtidRegex.firstMatch(in: candidate, range: NSRange(location: 0, length: ns.length)),
+               match.numberOfRanges >= 2 {
+                let ftid = ns.substring(with: match.range(at: 1))
+                if let embedURL = URL(string: "https://www.google.com/maps/embed?pb=!1m18!1m12!1m3!1d1000!2d0!3d0!2m3!1f0!2f0!3f0!3m2!1i1024!2i768!4f13.1!3m3!1m2!1s\(ftid)!2s!5e0!3m2!1sen!2s!4v1") {
+                    return (embedURL, true)
+                }
+            }
+        }
+
+        // Priority 2: numeric cid.
+        if let cid = queryValue("cid", in: items),
+           cid.count >= 5, cid.allSatisfy(\.isASCII), cid.allSatisfy(\.isNumber),
+           let embedURL = URL(string: "https://www.google.com/maps/embed?origin=mfe&pb=!1m3!3m2!1m1!4s\(cid)") {
+            return (embedURL, true)
+        }
+
+        // Priority 3: place/query label encoded as unpadded base64url.
+        if let text = extractPlaceLabel(url: url, items: items, isGoogleMaps: true, paramLabel: nil, fallbackLabel: nil) {
+            let b64u = Data(text.utf8).base64EncodedString()
+                .replacingOccurrences(of: "+", with: "-")
+                .replacingOccurrences(of: "/", with: "_")
+                .replacingOccurrences(of: "=", with: "")
+            if !b64u.isEmpty,
+               let embedURL = URL(string: "https://www.google.com/maps/embed?origin=mfe&pb=!1m2!2m1!1z\(b64u)") {
+                return (embedURL, false)
+            }
+        }
+        return nil
+    }
+
+    /// Parses an exact place record from Google Maps `/maps/embed` HTML (`initEmbed([...])`).
+    /// Returns `nil` for categorical multi-result responses, missing records, or placeholder pins.
+    public static func parseEmbedHTML(_ data: Data) -> EmbedPlace? {
+        let slice = data.prefix(262_144)
+        guard let html = String(data: slice, encoding: .utf8) ?? String(data: slice, encoding: .isoLatin1),
+              let marker = html.range(of: "initEmbed([") else {
+            return nil
+        }
+        let arrayStart = html.index(marker.upperBound, offsetBy: -1)
+        var depth = 0
+        var inString = false
+        var escaped = false
+        var arrayEnd: String.Index?
+        var idx = arrayStart
+        while idx < html.endIndex {
+            let ch = html[idx]
+            if inString {
+                if escaped {
+                    escaped = false
+                } else if ch == "\\" {
+                    escaped = true
+                } else if ch == "\"" {
+                    inString = false
+                }
+            } else {
+                if ch == "\"" {
+                    inString = true
+                } else if ch == "[" {
+                    depth += 1
+                } else if ch == "]" {
+                    depth -= 1
+                    if depth == 0 {
+                        arrayEnd = html.index(after: idx)
+                        break
+                    }
+                }
+            }
+            idx = html.index(after: idx)
+        }
+        guard let end = arrayEnd,
+              let jsonData = String(html[arrayStart..<end]).data(using: .utf8),
+              let root = try? JSONSerialization.jsonObject(with: jsonData) else {
+            return nil
+        }
+
+        func extractPlaceTuple(_ item: Any) -> (ftid: String, fullText: String, coord: Coordinate)? {
+            guard let arr = item as? [Any], arr.count >= 3,
+                  let ftid = arr[0] as? String,
+                  ftidValueRegex.firstMatch(in: ftid, range: NSRange(ftid.startIndex..., in: ftid)) != nil,
+                  let fullText = arr[1] as? String,
+                  let pair = arr[2] as? [Any], pair.count == 2,
+                  !(pair[0] is Bool), !(pair[1] is Bool),
+                  let lat = (pair[0] as? NSNumber)?.doubleValue,
+                  let lon = (pair[1] as? NSNumber)?.doubleValue,
+                  isValidCoordinate(lat: lat, lon: lon),
+                  !isPlaceholderCoordinate(lat: lat, lon: lon) else {
+                return nil
+            }
+            return (ftid, fullText, Coordinate(lat: lat, lon: lon))
+        }
+
+        func findRecord(_ node: Any) -> (ftid: String, fullText: String, coord: Coordinate, shortName: String?)? {
+            guard let arr = node as? [Any] else { return nil }
+            if arr.count >= 2, let tuple = extractPlaceTuple(arr[0]) {
+                return (tuple.ftid, tuple.fullText, tuple.coord, cleanLabel(arr[1] as? String))
+            }
+            if let tuple = extractPlaceTuple(arr) {
+                return (tuple.ftid, tuple.fullText, tuple.coord, nil)
+            }
+            for child in arr {
+                if let hit = findRecord(child) {
+                    return hit
+                }
+            }
+            return nil
+        }
+
+        guard let found = findRecord(root) else { return nil }
+        var address = found.fullText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let name = found.shortName {
+            let prefix = "\(name), "
+            if address.count > prefix.count,
+               address.lowercased().hasPrefix(prefix.lowercased()) {
+                let rest = String(address.dropFirst(prefix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+                if !rest.isEmpty { address = rest }
+            }
+        }
+        return EmbedPlace(coordinate: found.coord, name: found.shortName, address: address.nonEmpty, ftid: found.ftid)
+    }
+
+    /// Fetches `/maps/embed` directly over `URLSession` (~2–4 KB HTML, zero JavaScript).
+    public static func resolveEmbed(for url: URL, timeout: TimeInterval = 3.5) async -> EmbedPlace? {
+        guard let req = embedRequest(for: url) else { return nil }
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = timeout
+        config.timeoutIntervalForResource = timeout + 1
+        let session = URLSession(configuration: config)
+        defer { session.invalidateAndCancel() }
+
+        var request = URLRequest(url: req.url)
+        request.httpMethod = "GET"
+        request.timeoutInterval = timeout
+        request.setValue(mobileUserAgent, forHTTPHeaderField: "User-Agent")
+        do {
+            let (data, response) = try await session.data(for: request)
+            guard (response as? HTTPURLResponse)?.statusCode == 200 else { return nil }
+            return parseEmbedHTML(data)
+        } catch {
+            return nil
+        }
+    }
+
     // MARK: - Internal URL parsing
 
     private static func parseURL(_ url: URL, fallbackLabel: String?, depth: Int) -> ParsedMapLink? {
@@ -1367,8 +1558,8 @@ public enum MapLinkParser {
                     _bestURL = targetURL
                     _bestRank = rank
                 }
-                if rank >= 2 {
-                    // Stop as soon as we have a resolved map URL (coordinates or `?q=`/`/place/` label)
+                if rank >= 1 {
+                    // Stop as soon as we have a resolved map URL (coordinates, label, or ftid/cid)
                     // instead of following further redirects and downloading an 800 KB JS page.
                     return false
                 }

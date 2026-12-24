@@ -41,7 +41,7 @@ final class SearchModel: NSObject, ObservableObject {
     private var searchTask: Task<Void, Never>?
     private var addressTask: Task<Void, Never>?
     private var reverseTask: Task<Void, Never>?
-    private var activeWebTask: Task<Coordinate?, Never>?
+    private var activeWebTask: Task<MapLinkParser.EmbedPlace?, Never>?
     private var linkRequestID = 0
     private var cityCenters: [String: Coordinate] = [:]
     private var lookup: MKMapItemRequest?
@@ -185,60 +185,98 @@ final class SearchModel: NSObject, ObservableObject {
             return nil
         }
 
-        let cityCenter: Coordinate? = parsed.coordinate == nil
-            ? await resolveCityCenter(for: parsed.addressCity)
-            : nil
-        guard linkRequestID == requestID else { return nil }
-
-        let isPlausibleWebCoord: (Coordinate) -> Bool = { coord in
-            guard !MapLinkParser.isPlaceholderCoordinate(lat: coord.lat, lon: coord.lon) else { return false }
-            if let cityCenter, coord.distance(to: cityCenter) > 150_000 { return false }
-            return true
-        }
-
-        // Start WebMapResolver in parallel with Steps 2–3 if Step 1 misses and the link had no coordinates.
         let webURL = parsed.coordinate == nil ? (parsed.resolvedURL ?? parsed.shortURL) : nil
-        var webTask: Task<Coordinate?, Never>?
-        func startWebFallbackIfNeeded() {
-            if let webURL, webTask == nil {
-                let task = Task { await WebMapResolver.resolveCoordinate(for: webURL, near: cityCenter) }
-                webTask = task
-                activeWebTask = task
+        let embedReq = webURL.flatMap(MapLinkParser.embedRequest(for:))
+        var triedEmbed = false
+        var found: (place: OpenMapServices.Place, approximate: Bool)?
+
+        // Fast path: when a Google Maps link carries a unique ftid/cid, fetch the ~2–4 KB
+        // zero-JS /maps/embed payload directly before touching Apple Maps or WKWebView.
+        if let webURL, embedReq?.hasPlaceID == true {
+            triedEmbed = true
+            let task = Task { await MapLinkParser.resolveEmbed(for: webURL) }
+            activeWebTask = task
+            let embed = await withTaskCancellationHandler {
+                await task.value
+            } onCancel: {
+                task.cancel()
+            }
+            if linkRequestID == requestID { activeWebTask = nil }
+            guard linkRequestID == requestID else { return nil }
+            if let embed, !MapLinkParser.isPlaceholderCoordinate(lat: embed.coordinate.lat, lon: embed.coordinate.lon) {
+                found = await Self.webResolvedPlace(embed: embed, parsed: parsed, fallback: nil)
+                guard linkRequestID == requestID else { return nil }
             }
         }
 
-        var found = await place(for: parsed, cityCenter: cityCenter, onStep1Miss: startWebFallbackIfNeeded)
-        guard linkRequestID == requestID else {
-            webTask?.cancel()
-            return nil
-        }
+        if found == nil {
+            let cityCenter: Coordinate? = parsed.coordinate == nil
+                ? await resolveCityCenter(for: parsed.addressCity)
+                : nil
+            guard linkRequestID == requestID else { return nil }
 
-        if let existing = found, !existing.approximate {
-            // Exact hit from Apple Maps / OSM: cancel any speculative WebView work immediately.
-            webTask?.cancel()
-            webTask = nil
-            activeWebTask = nil
-        }
+            let isPlausibleWebCoord: (Coordinate) -> Bool = { coord in
+                guard !MapLinkParser.isPlaceholderCoordinate(lat: coord.lat, lon: coord.lon) else { return false }
+                if let cityCenter, coord.distance(to: cityCenter) > 150_000 { return false }
+                return true
+            }
 
-        // Wait for the in-flight WebView whenever we have no result or only an approximate area,
-        // so we never flash an unverified pin (or let the rider tap Go on it) while the exact
-        // pin is still resolving. Falls back to `found` if WebView fails or times out.
-        if found == nil || found?.approximate == true {
-            startWebFallbackIfNeeded()
-            if let pendingWeb = webTask {
-                let webCoord = await withTaskCancellationHandler {
-                    await pendingWeb.value
-                } onCancel: {
-                    pendingWeb.cancel()
+            // Start /maps/embed -> WKWebView fallback in parallel with Steps 2–3 if Step 1 misses.
+            var webTask: Task<MapLinkParser.EmbedPlace?, Never>?
+            let alreadyTriedEmbed = triedEmbed
+            func startWebFallbackIfNeeded() {
+                if let webURL, webTask == nil {
+                    let task = Task<MapLinkParser.EmbedPlace?, Never> {
+                        if !alreadyTriedEmbed,
+                           let embed = await MapLinkParser.resolveEmbed(for: webURL),
+                           isPlausibleWebCoord(embed.coordinate) {
+                            return embed
+                        }
+                        if Task.isCancelled { return nil }
+                        if let coord = await WebMapResolver.resolveCoordinate(for: webURL, near: cityCenter),
+                           isPlausibleWebCoord(coord) {
+                            return MapLinkParser.EmbedPlace(coordinate: coord)
+                        }
+                        return nil
+                    }
+                    webTask = task
+                    activeWebTask = task
                 }
-                if let webCoord, isPlausibleWebCoord(webCoord) {
-                    found = await Self.webResolvedPlace(coord: webCoord, parsed: parsed, fallback: found?.place)
-                }
+            }
+
+            found = await place(for: parsed, cityCenter: cityCenter, onStep1Miss: startWebFallbackIfNeeded)
+            guard linkRequestID == requestID else {
+                webTask?.cancel()
+                return nil
+            }
+
+            if let existing = found, !existing.approximate {
+                // Exact hit from Apple Maps / OSM: cancel any speculative fallback work immediately.
+                webTask?.cancel()
                 webTask = nil
                 activeWebTask = nil
             }
+
+            // Wait for the in-flight fallback whenever we have no result or only an approximate area,
+            // so we never flash an unverified pin (or let the rider tap Go on it) while the exact
+            // pin is still resolving. Falls back to `found` if embed and WebView both fail or time out.
+            if found == nil || found?.approximate == true {
+                startWebFallbackIfNeeded()
+                if let pendingWeb = webTask {
+                    let resolvedEmbed = await withTaskCancellationHandler {
+                        await pendingWeb.value
+                    } onCancel: {
+                        pendingWeb.cancel()
+                    }
+                    if let resolvedEmbed, isPlausibleWebCoord(resolvedEmbed.coordinate) {
+                        found = await Self.webResolvedPlace(embed: resolvedEmbed, parsed: parsed, fallback: found?.place)
+                    }
+                    webTask = nil
+                    activeWebTask = nil
+                }
+            }
+            guard linkRequestID == requestID else { return nil }
         }
-        guard linkRequestID == requestID else { return nil }
 
         guard let found else {
             // Fallback D: if we parsed a place name or street from the link, pre-fill search so
@@ -306,26 +344,27 @@ final class SearchModel: NSObject, ObservableObject {
     }
 
     private static func webResolvedPlace(
-        coord: Coordinate,
+        embed: MapLinkParser.EmbedPlace,
         parsed: ParsedMapLink,
         fallback: OpenMapServices.Place?
     ) async -> (place: OpenMapServices.Place, approximate: Bool) {
+        let coord = embed.coordinate
         let coordText = String(format: "%.5f, %.5f", coord.lat, coord.lon)
         let name: String
         let detail: String
-        if let displayName = parsed.displayName {
-            name = displayName
-            detail = parsed.displayAddress ?? fallback?.detail ?? coordText
+        if let preferredName = parsed.businessName ?? embed.name ?? parsed.displayName {
+            name = preferredName
+            detail = parsed.displayAddress ?? embed.address ?? fallback?.detail ?? coordText
         } else if let fallback {
             name = fallback.name
-            detail = parsed.displayAddress ?? fallback.detail
+            detail = parsed.displayAddress ?? embed.address ?? fallback.detail
         } else {
             let reverse = try? await OpenMapServices.reverseGeocode(coord)
             var revName = reverse?.name ?? ""
             if revName == String(localized: "Unnamed place") { revName = "" }
             name = revName.isEmpty ? String(localized: "Shared Location") : revName
             let revDetail = reverse?.detail ?? ""
-            detail = parsed.displayAddress ?? (revDetail.isEmpty ? coordText : revDetail)
+            detail = parsed.displayAddress ?? embed.address ?? (revDetail.isEmpty ? coordText : revDetail)
         }
         return (OpenMapServices.Place(name: name, detail: detail, coordinate: coord), false)
     }

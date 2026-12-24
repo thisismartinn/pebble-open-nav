@@ -972,6 +972,53 @@ if alphaCheck {
     check(LinkLookup.pickNamedAnchor(from: [bunBoHue], query: "Phố Huế", near: nil) == nil,
           "pickNamedAnchor rejects Bún Bò Huế for Phố Huế")
 
+    // 12. Lightweight /maps/embed URL builder and HTML JSON parser.
+    let ftidEmbed = MapLinkParser.embedRequest(for: URL(string: "https://maps.google.com?q=Hanhud&ftid=0x3135ab9f9b82d19b:0x5fe278d533f15330")!)
+    check(ftidEmbed?.hasPlaceID == true && ftidEmbed?.url.absoluteString.contains("!1s0x3135ab9f9b82d19b:0x5fe278d533f15330") == true,
+          "embedRequest builds ftid /maps/embed URL with hasPlaceID == true")
+    let dataFtidEmbed = MapLinkParser.embedRequest(for: URL(string: "https://www.google.com/maps/place/Test/data=!4m5!3m4!1s0x3135ab0052cfe7bb:0xf593058ae722dadd!8m2")!)
+    check(dataFtidEmbed?.hasPlaceID == true && dataFtidEmbed?.url.absoluteString.contains("!1s0x3135ab0052cfe7bb:0xf593058ae722dadd") == true,
+          "embedRequest extracts ftid from /data=!1s... path")
+    let cidEmbed = MapLinkParser.embedRequest(for: URL(string: "https://maps.google.com/?cid=6909217635434582832")!)
+    check(cidEmbed?.hasPlaceID == true && cidEmbed?.url.absoluteString.contains("!4s6909217635434582832") == true,
+          "embedRequest builds cid /maps/embed URL with hasPlaceID == true")
+    let queryEmbed = MapLinkParser.embedRequest(for: URL(string: "https://maps.google.com/?q=An+Khang+Beef+Restaurant")!)
+    check(queryEmbed?.hasPlaceID == false && queryEmbed?.url.absoluteString.contains("!1z") == true,
+          "embedRequest builds base64url query /maps/embed URL with hasPlaceID == false")
+    check(MapLinkParser.embedRequest(for: URL(string: "https://maps.app.goo.gl/abc")!) == nil
+          && MapLinkParser.embedRequest(for: URL(string: "https://example.com")!) == nil,
+          "embedRequest ignores shorteners and non-Google URLs")
+
+    let hanhudEmbedHTML = Data(#"""
+    <script>function onEmbedLoad() { initEmbed([null,[[["0x3135ab9f9b82d19b:0x5fe278d533f15330","Hanhud Cổ Nhuế 1, Nghĩa Đô, Hà Nội, Vietnam",[21.0496766,105.78418],"6909217635434582832"],"Hanhud Cổ Nhuế 1",["Nghĩa Đô","Hà Nội","Vietnam"]]]); }</script>
+    """#.utf8)
+    let parsedHanhud = MapLinkParser.parseEmbedHTML(hanhudEmbedHTML)
+    check(near(parsedHanhud?.coordinate, 21.0496766, 105.78418)
+          && parsedHanhud?.name == "Hanhud Cổ Nhuế 1"
+          && parsedHanhud?.address == "Nghĩa Đô, Hà Nội, Vietnam"
+          && parsedHanhud?.ftid == "0x3135ab9f9b82d19b:0x5fe278d533f15330",
+          "parseEmbedHTML extracts exact pin, short name, stripped address, and ftid (got \(String(describing: parsedHanhud)))")
+
+    let sydneyEmbedHTML = Data(#"""
+    <script>initEmbed([null,[[["0x6b12ae665e892fdd:0x3133f8d75a1ac251","Sydney Opera House, Bennelong Point, Sydney NSW 2000, Australia",[-33.8567844,151.2152967]],"Sydney Opera House","note ]); inside string"]]);</script>
+    """#.utf8)
+    let parsedSydney = MapLinkParser.parseEmbedHTML(sydneyEmbedHTML)
+    check(near(parsedSydney?.coordinate, -33.8567844, 151.2152967)
+          && parsedSydney?.name == "Sydney Opera House",
+          "parseEmbedHTML handles negative coordinates and ]); inside JSON string")
+
+    let categoricalHTML = Data(#"""
+    <script>initEmbed([null,["27 Ngõ 289 Giảng Võ, Hà Nội"],[[[3724.2,105.8160473,21.02230975]]]]);</script>
+    """#.utf8)
+    check(MapLinkParser.parseEmbedHTML(categoricalHTML) == nil,
+          "parseEmbedHTML returns nil for categorical search without place record")
+
+    let badOrNullHTML = Data(#"""
+    <script>initEmbed([null,[[["0x1:0x2","Bad",[0,0]],"Bad"]]]);</script>
+    """#.utf8)
+    check(MapLinkParser.parseEmbedHTML(badOrNullHTML) == nil,
+          "parseEmbedHTML rejects Null Island [0, 0]")
+
     print(failures == 0 ? "alpha-check OK" : "alpha-check FAILED (\(failures))")
     exit(failures == 0 ? 0 : 1)
 }

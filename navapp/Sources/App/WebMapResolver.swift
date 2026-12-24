@@ -18,30 +18,33 @@ final class WebMapResolver: NSObject, WKNavigationDelegate {
         "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"
 
     private static let messageName = "pebbleCoord"
-    private static let ruleListIdentifier = "pebbleopennav-map-resolver-rules-v2"
+    private static let ruleListIdentifier = "pebbleopennav-map-resolver-rules-v3"
 
     /// Native WebKit content-blocker rules: drop visual assets, tiles, photos, telemetry, and Google chrome scripts.
+    /// Each pattern is its own rule because WebKit's `url-filter` engine does not support regex alternation (`|`).
     private static let contentRulesJSON = """
     [
-      {
-        "trigger": {
-          "url-filter": ".*",
-          "resource-type": ["image", "style-sheet", "font", "media"]
-        },
-        "action": { "type": "block" }
-      },
-      {
-        "trigger": {
-          "url-filter": ".*(/maps/vt|streetviewpixels|googleusercontent\\\\.com|khms[0-9]*\\\\.googleapis\\\\.com|mts[0-9]*\\\\.googleapis\\\\.com|log204|gen_204|play\\\\.google\\\\.com/log).*"
-        },
-        "action": { "type": "block" }
-      },
-      {
-        "trigger": {
-          "url-filter": "^https?://(ogs|apis|accounts|myaccount|play)\\\\.google\\\\.com/|^https?://www\\\\.gstatic\\\\.com/og/"
-        },
-        "action": { "type": "block" }
-      }
+      { "trigger": { "url-filter": ".*", "resource-type": ["image", "style-sheet", "font", "media"] }, "action": { "type": "block" } },
+      { "trigger": { "url-filter": "/maps/vt" }, "action": { "type": "block" } },
+      { "trigger": { "url-filter": "streetviewpixels" }, "action": { "type": "block" } },
+      { "trigger": { "url-filter": "googleusercontent\\\\.com" }, "action": { "type": "block" } },
+      { "trigger": { "url-filter": "ggpht\\\\.com" }, "action": { "type": "block" } },
+      { "trigger": { "url-filter": "gstatic\\\\.com/images" }, "action": { "type": "block" } },
+      { "trigger": { "url-filter": "khms[0-9]*\\\\.googleapis\\\\.com" }, "action": { "type": "block" } },
+      { "trigger": { "url-filter": "mts[0-9]*\\\\.googleapis\\\\.com" }, "action": { "type": "block" } },
+      { "trigger": { "url-filter": "/maps/preview/photo" }, "action": { "type": "block" } },
+      { "trigger": { "url-filter": "/maps/preview/review" }, "action": { "type": "block" } },
+      { "trigger": { "url-filter": "/maps/preview/reveal" }, "action": { "type": "block" } },
+      { "trigger": { "url-filter": "/maps/rpc/photo" }, "action": { "type": "block" } },
+      { "trigger": { "url-filter": "/maps/rpc/listugcposts" }, "action": { "type": "block" } },
+      { "trigger": { "url-filter": "log204" }, "action": { "type": "block" } },
+      { "trigger": { "url-filter": "gen_204" }, "action": { "type": "block" } },
+      { "trigger": { "url-filter": "^https?://ogs\\\\.google\\\\.com/" }, "action": { "type": "block" } },
+      { "trigger": { "url-filter": "^https?://apis\\\\.google\\\\.com/" }, "action": { "type": "block" } },
+      { "trigger": { "url-filter": "^https?://accounts\\\\.google\\\\.com/" }, "action": { "type": "block" } },
+      { "trigger": { "url-filter": "^https?://myaccount\\\\.google\\\\.com/" }, "action": { "type": "block" } },
+      { "trigger": { "url-filter": "^https?://play\\\\.google\\\\.com/" }, "action": { "type": "block" } },
+      { "trigger": { "url-filter": "^https?://www\\\\.gstatic\\\\.com/og/" }, "action": { "type": "block" } }
     ]
     """
 
